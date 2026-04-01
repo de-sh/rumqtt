@@ -56,6 +56,11 @@ impl Publish {
         let dup = (fixed_header.byte1 & 0b1000) != 0;
         let retain = (fixed_header.byte1 & 0b0001) != 0;
 
+        // [MQTT-3.3.1-1]: DUP MUST be 0 for QoS 0 — there is no retransmission for QoS 0
+        if qos == QoS::AtMostOnce && dup {
+            return Err(Error::MalformedPacket);
+        }
+
         let variable_header_index = fixed_header.fixed_header_len;
         bytes.advance(variable_header_index);
         let topic = read_mqtt_string(&mut bytes)?;
@@ -269,5 +274,28 @@ mod test {
                 0xE4
             ]
         );
+    }
+
+    #[test]
+    fn qos0_publish_with_dup_flag_rejected() {
+        // byte1 = 0b0011_1000: PUBLISH, DUP=1, QoS=0, RETAIN=0 — DUP MUST be 0 for QoS 0
+        let stream = &[
+            0b0011_1000u8,
+            7, // remaining length
+            0x00,
+            0x03,
+            b'a',
+            b'/',
+            b'b', // topic = "a/b"
+            0x01,
+            0x02, // payload
+        ];
+        let mut buf = bytes::BytesMut::from(&stream[..]);
+        let fixed_header = parse_fixed_header(buf.iter()).unwrap();
+        let pkt_bytes = buf.split_to(fixed_header.frame_length()).freeze();
+        assert!(matches!(
+            Publish::read(fixed_header, pkt_bytes),
+            Err(Error::MalformedPacket)
+        ));
     }
 }
