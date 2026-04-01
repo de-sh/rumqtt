@@ -15,3 +15,21 @@ impl Disconnect {
         Ok(2)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_is_two() {
+        assert_eq!(Disconnect.size(), 2);
+    }
+
+    #[test]
+    fn write_produces_correct_bytes() {
+        let mut buf = BytesMut::new();
+        let len = Disconnect.write(&mut buf).unwrap();
+        assert_eq!(len, 2);
+        assert_eq!(buf.as_ref(), &[0xE0, 0x00]);
+    }
+}

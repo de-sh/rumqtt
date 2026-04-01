@@ -94,6 +94,50 @@ mod test {
     use pretty_assertions::assert_eq;
 
     #[test]
+    fn suback_empty_return_codes_is_error() {
+        // SUBACK with pkid but no return codes (remaining_len=2, only pkid)
+        let stream = vec![0x90, 0x02, 0x00, 0x0F];
+        let mut stream = BytesMut::from(&stream[..]);
+        let fixed_header = parse_fixed_header(stream.iter()).unwrap();
+        let bytes = stream.split_to(fixed_header.frame_length()).freeze();
+        assert!(matches!(
+            SubAck::read(fixed_header, bytes),
+            Err(Error::MalformedPacket)
+        ));
+    }
+
+    #[test]
+    fn suback_invalid_reason_code_is_error() {
+        let stream = vec![0x90, 0x03, 0x00, 0x01, 0x03]; // 0x03 is not a valid reason code
+        let mut stream = BytesMut::from(&stream[..]);
+        let fixed_header = parse_fixed_header(stream.iter()).unwrap();
+        let bytes = stream.split_to(fixed_header.frame_length()).freeze();
+        assert!(matches!(
+            SubAck::read(fixed_header, bytes),
+            Err(Error::InvalidSubscribeReasonCode(3))
+        ));
+    }
+
+    #[test]
+    fn suback_write_and_size_round_trip() {
+        use crate::mqttbytes::QoS;
+        let suback = SubAck::new(
+            7,
+            vec![
+                SubscribeReasonCode::Success(QoS::ExactlyOnce),
+                SubscribeReasonCode::Failure,
+            ],
+        );
+        let mut buf = BytesMut::new();
+        let written = suback.write(&mut buf).unwrap();
+        assert_eq!(written, suback.size());
+        let fixed_header = parse_fixed_header(buf.iter()).unwrap();
+        let bytes = buf.freeze();
+        let parsed = SubAck::read(fixed_header, bytes).unwrap();
+        assert_eq!(parsed, suback);
+    }
+
+    #[test]
     fn suback_parsing_works() {
         let stream = vec![
             0x90, 4, // packet type, flags and remaining len

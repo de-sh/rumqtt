@@ -204,6 +204,118 @@ pub fn websocket_tls_connector(
     }
 }
 
+#[cfg(all(
+    test,
+    feature = "use-rustls-no-provider",
+    any(feature = "use-rustls-aws-lc", feature = "use-rustls-ring")
+))]
+mod tests {
+    use super::*;
+    use std::sync::Once;
+
+    #[cfg(feature = "use-rustls-ring")]
+    fn install_provider() {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
+        });
+    }
+
+    #[cfg(all(not(feature = "use-rustls-ring"), feature = "use-rustls-aws-lc"))]
+    fn install_provider() {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            let _ =
+                tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
+        });
+    }
+
+    fn self_signed_ca_pem() -> Vec<u8> {
+        let certified_key =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        certified_key.cert.pem().into_bytes()
+    }
+
+    #[test]
+    fn rustls_connector_succeeds_with_valid_ca() {
+        install_provider();
+        let ca = self_signed_ca_pem();
+        let config = TlsConfiguration::Simple {
+            ca,
+            alpn: None,
+            client_auth: None,
+        };
+        assert!(rustls_connector(&config).is_ok());
+    }
+
+    #[test]
+    fn rustls_connector_fails_with_garbage_ca() {
+        install_provider();
+        let config = TlsConfiguration::Simple {
+            ca: b"not a valid pem certificate".to_vec(),
+            alpn: None,
+            client_auth: None,
+        };
+        assert!(matches!(
+            rustls_connector(&config),
+            Err(Error::NoValidCertInChain)
+        ));
+    }
+
+    #[test]
+    fn rustls_connector_accepts_injected_client_config() {
+        install_provider();
+        let tls_config = TlsConfiguration::default_rustls();
+        // Should succeed — wraps the existing config directly.
+        assert!(rustls_connector(&tls_config).is_ok());
+    }
+
+    #[test]
+    fn rustls_connector_with_alpn_succeeds() {
+        install_provider();
+        let ca = self_signed_ca_pem();
+        let config = TlsConfiguration::Simple {
+            ca,
+            alpn: Some(vec![b"mqtt".to_vec()]),
+            client_auth: None,
+        };
+        assert!(rustls_connector(&config).is_ok());
+    }
+
+    #[test]
+    fn rustls_connector_fails_with_invalid_client_cert() {
+        install_provider();
+        let ca = self_signed_ca_pem();
+        let config = TlsConfiguration::Simple {
+            ca,
+            alpn: None,
+            client_auth: Some((b"not a valid cert pem".to_vec(), b"not a valid key pem".to_vec())),
+        };
+        assert!(matches!(
+            rustls_connector(&config),
+            Err(Error::NoValidClientCertInChain)
+        ));
+    }
+
+    #[test]
+    fn rustls_connector_fails_with_valid_cert_but_invalid_key() {
+        install_provider();
+        let ca = self_signed_ca_pem();
+        let certified_key =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let client_cert_pem = certified_key.cert.pem().into_bytes();
+        let config = TlsConfiguration::Simple {
+            ca,
+            alpn: None,
+            client_auth: Some((client_cert_pem, b"not a valid key pem".to_vec())),
+        };
+        assert!(matches!(
+            rustls_connector(&config),
+            Err(Error::NoValidKeyInChain)
+        ));
+    }
+}
+
 /// Establishes a TLS stream on top of an already connected transport.
 ///
 /// # Errors
