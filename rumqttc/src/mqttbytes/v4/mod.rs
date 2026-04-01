@@ -77,6 +77,23 @@ impl Packet {
         let packet = stream.split_to(fixed_header.frame_length());
         let packet_type = fixed_header.packet_type()?;
 
+        // [MQTT-2.2.2-1][MQTT-2.2.2-2]: Validate fixed header flag bits for packet types
+        // with reserved (must-be-zero or must-be-specific) flags.
+        let flags = fixed_header.byte1 & 0x0F;
+        match packet_type {
+            PacketType::PubRel | PacketType::Subscribe | PacketType::Unsubscribe => {
+                if flags != 0b0010 {
+                    return Err(Error::MalformedPacket);
+                }
+            }
+            PacketType::Publish => {} // PUBLISH flags are variable; validated in Publish::read
+            _ => {
+                if flags != 0 {
+                    return Err(Error::MalformedPacket);
+                }
+            }
+        }
+
         if fixed_header.remaining_len == 0 {
             // no payload packets
             return match packet_type {
@@ -135,6 +152,43 @@ impl Packet {
             Packet::PingResp => PingResp.write(stream),
             Packet::Disconnect => Disconnect.write(stream),
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use bytes::BytesMut;
+
+    #[test]
+    fn pubrel_with_wrong_flags_rejected() {
+        // PUBREL byte1=0x60 (flags=0000 instead of required 0010)
+        // Remaining length=2, pkid=1
+        let stream = &[0x60u8, 0x02, 0x00, 0x01];
+        let mut stream = BytesMut::from(&stream[..]);
+        let result = Packet::read(&mut stream, 100);
+        assert!(matches!(result, Err(Error::MalformedPacket)));
+    }
+
+    #[test]
+    fn subscribe_with_wrong_flags_rejected() {
+        // SUBSCRIBE byte1=0x80 (flags=0000 instead of required 0010)
+        // Remaining length=5: pkid(2) + topic len(2) + topic(1 byte 'a') + qos(1) = 6
+        // Actually: pkid(2) + filter len(2) + filter('a'=1) + requested qos(1) = 6
+        let stream = &[0x80u8, 6, 0x00, 0x01, 0x00, 0x01, b'a', 0x00];
+        let mut stream = BytesMut::from(&stream[..]);
+        let result = Packet::read(&mut stream, 100);
+        assert!(matches!(result, Err(Error::MalformedPacket)));
+    }
+
+    #[test]
+    fn unsubscribe_with_wrong_flags_rejected() {
+        // UNSUBSCRIBE byte1=0xA0 (flags=0000 instead of required 0010)
+        // Remaining length=5: pkid(2) + filter len(2) + filter('a'=1) = 5
+        let stream = &[0xA0u8, 5, 0x00, 0x01, 0x00, 0x01, b'a'];
+        let mut stream = BytesMut::from(&stream[..]);
+        let result = Packet::read(&mut stream, 100);
+        assert!(matches!(result, Err(Error::MalformedPacket)));
     }
 }
 

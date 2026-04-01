@@ -79,6 +79,10 @@ impl Connect {
         };
 
         let connect_flags = read_u8(&mut bytes)?;
+        // [MQTT-3.1.2-3]: Reserved bit (bit 0) of Connect Flags MUST be 0
+        if connect_flags & 0x01 != 0 {
+            return Err(Error::MalformedPacket);
+        }
         let clean_session = (connect_flags & 0b10) != 0;
         let keep_alive = read_u16(&mut bytes)?;
 
@@ -222,6 +226,11 @@ impl Login {
     }
 
     fn read(connect_flags: u8, bytes: &mut Bytes) -> Result<Option<Login>, Error> {
+        // [MQTT-3.1.2-22]: If Password Flag is set, Username Flag MUST also be set
+        if connect_flags & 0b0100_0000 != 0 && connect_flags & 0b1000_0000 == 0 {
+            return Err(Error::MalformedPacket);
+        }
+
         let username = match connect_flags & 0b1000_0000 {
             0 => String::new(),
             _ => read_mqtt_string(bytes)?,
@@ -346,6 +355,94 @@ mod test {
                 login: Some(Login::new("rumq", "mq")),
             }
         );
+    }
+
+    #[test]
+    fn connect_reserved_bit_must_be_zero() {
+        let mut stream = bytes::BytesMut::new();
+        let packetstream = &[
+            0x10,
+            39, // packet type, flags and remaining len
+            0x00,
+            0x04,
+            b'M',
+            b'Q',
+            b'T',
+            b'T',
+            0x04,
+            0b1100_1111, // connect_flags with reserved bit 0 set to 1
+            0x00,
+            0x0a, // keep alive = 10 sec
+            0x00,
+            0x04,
+            b't',
+            b'e',
+            b's',
+            b't', // client_id
+            0x00,
+            0x02,
+            b'/',
+            b'a', // will topic = '/a'
+            0x00,
+            0x07,
+            b'o',
+            b'f',
+            b'f',
+            b'l',
+            b'i',
+            b'n',
+            b'e', // will msg = 'offline'
+            0x00,
+            0x04,
+            b'r',
+            b'u',
+            b'm',
+            b'q', // username = 'rumq'
+            0x00,
+            0x02,
+            b'm',
+            b'q', // password = 'mq'
+        ];
+
+        stream.extend_from_slice(&packetstream[..]);
+        let fixed_header = parse_fixed_header(stream.iter()).unwrap();
+        let connect_bytes = stream.split_to(fixed_header.frame_length()).freeze();
+        let result = Connect::read(fixed_header, connect_bytes);
+        assert!(matches!(result, Err(Error::MalformedPacket)));
+    }
+
+    #[test]
+    fn password_without_username_is_rejected() {
+        // Connect flags: Password=1, Username=0, Will=0, CleanSession=1 => 0b0100_0010
+        // Remaining length = 2 (protocol name len) + 4 (MQTT) + 1 (protocol level)
+        //                  + 1 (connect flags) + 2 (keep alive) + 2+4 (client_id "test") = 16
+        let mut stream = bytes::BytesMut::new();
+        let packetstream = &[
+            0x10,
+            16, // packet type, flags and remaining len
+            0x00,
+            0x04,
+            b'M',
+            b'Q',
+            b'T',
+            b'T',
+            0x04,
+            0b0100_0010, // Password=1, Username=0, CleanSession=1
+            0x00,
+            0x0a, // keep alive = 10 sec
+            0x00,
+            0x04,
+            b't',
+            b'e',
+            b's',
+            b't', // client_id
+        ];
+
+        stream.extend_from_slice(&packetstream[..]);
+        let fixed_header = parse_fixed_header(stream.iter()).unwrap();
+        let connect_bytes = stream.split_to(fixed_header.frame_length()).freeze();
+        let result = Connect::read(fixed_header, connect_bytes);
+        assert!(matches!(result, Err(Error::MalformedPacket)));
     }
 
     fn sample_bytes() -> Vec<u8> {
