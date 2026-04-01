@@ -70,7 +70,7 @@ pub fn valid_filter(filter: &str) -> bool {
 /// during a subscribe
 #[must_use]
 pub fn matches(topic: &str, filter: &str) -> bool {
-    if !topic.is_empty() && topic[..1].contains('$') {
+    if topic.as_bytes().first() == Some(&b'$') {
         return false;
     }
 
@@ -139,6 +139,16 @@ mod test {
         assert!(super::matches("sy$tem/metrics", "sy$tem/+"));
         assert!(!super::matches("$system/metrics", "$system/+"));
         assert!(!super::matches("$system/metrics", "+/+"));
+    }
+
+    #[test]
+    fn multibyte_utf8_topic_does_not_panic() {
+        // Topics starting with a multi-byte UTF-8 char must not panic.
+        // '€' = 0xE2 0x82 0xAC (3 bytes), '🔥' = 0xF0 0x9F 0x94 0xA5 (4 bytes)
+        assert!(super::matches("€/metrics", "€/+"));
+        assert!(super::matches("🔥/alert", "🔥/+"));
+        // These don't start with '$', so they should match normally
+        assert!(!super::matches("€/metrics", "$special/+"));
     }
 
     #[test]
