@@ -226,6 +226,11 @@ impl Login {
     }
 
     fn read(connect_flags: u8, bytes: &mut Bytes) -> Result<Option<Login>, Error> {
+        // [MQTT-3.1.2-22]: If Password Flag is 1, Username Flag MUST also be 1
+        if connect_flags & 0b0100_0000 != 0 && connect_flags & 0b1000_0000 == 0 {
+            return Err(Error::MalformedPacket);
+        }
+
         let username = match connect_flags & 0b1000_0000 {
             0 => String::new(),
             _ => read_mqtt_string(bytes)?,
@@ -464,6 +469,40 @@ mod test {
             0x02,
             b'm',
             b'q', // password = 'mq'
+        ];
+        stream.extend_from_slice(&packetstream[..]);
+        let fixed_header = parse_fixed_header(stream.iter()).unwrap();
+        let connect_bytes = stream.split_to(fixed_header.frame_length()).freeze();
+        assert!(matches!(
+            Connect::read(fixed_header, connect_bytes),
+            Err(Error::MalformedPacket)
+        ));
+    }
+
+    #[test]
+    fn password_without_username_is_rejected() {
+        // connect_flags = 0b0100_0010: Password=1, Username=0, CleanSession=1
+        // Remaining length: 2+4 (MQTT) + 1 (protocol level) + 1 (flags) + 2 (keep alive) + 2+4 (client_id "test") = 16
+        let mut stream = bytes::BytesMut::new();
+        let packetstream = &[
+            0x10,
+            16, // remaining length
+            0x00,
+            0x04,
+            b'M',
+            b'Q',
+            b'T',
+            b'T',
+            0x04,
+            0b0100_0010, // Password=1, Username=0, CleanSession=1 — MUST be rejected
+            0x00,
+            0x0a, // keep alive = 10 sec
+            0x00,
+            0x04,
+            b't',
+            b'e',
+            b's',
+            b't', // client_id = "test"
         ];
         stream.extend_from_slice(&packetstream[..]);
         let fixed_header = parse_fixed_header(stream.iter()).unwrap();
