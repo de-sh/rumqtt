@@ -205,12 +205,31 @@ impl AsyncClient {
     }
 
     async fn send_request_async(&self, request: Request) -> Result<(), ClientError> {
+        // Fast path: try_send avoids the Arc<Hook> allocation that send_async incurs.
+        // Fall back to send_async only when the channel is full.
         match &self.request_tx {
-            RequestSender::Plain(tx) => tx.send_async(request).await.map_err(ClientError::from),
-            RequestSender::WithNotice(tx) => tx
-                .send_async(RequestEnvelope::plain(request))
-                .await
-                .map_err(map_send_envelope_error),
+            RequestSender::Plain(tx) => match tx.try_send(request) {
+                Ok(()) => Ok(()),
+                Err(TrySendError::Full(r)) => {
+                    tx.send_async(r).await.map_err(ClientError::from)
+                }
+                Err(TrySendError::Disconnected(r)) => {
+                    Err(ClientError::from(SendError(r)))
+                }
+            },
+            RequestSender::WithNotice(tx) => {
+                let envelope = RequestEnvelope::plain(request);
+                match tx.try_send(envelope) {
+                    Ok(()) => Ok(()),
+                    Err(TrySendError::Full(e)) => tx
+                        .send_async(e)
+                        .await
+                        .map_err(map_send_envelope_error),
+                    Err(TrySendError::Disconnected(e)) => {
+                        Err(map_try_send_envelope_error(TrySendError::Disconnected(e)))
+                    }
+                }
+            }
         }
     }
 
