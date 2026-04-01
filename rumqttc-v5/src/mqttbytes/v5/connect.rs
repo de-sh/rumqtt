@@ -195,27 +195,65 @@ impl ConnectProperties {
             cursor += 1;
             match property(prop)? {
                 PropertyType::SessionExpiryInterval => {
+                    if session_expiry_interval.is_some() {
+                        return Err(Error::DuplicateProperty(prop));
+                    }
                     session_expiry_interval = Some(read_u32(bytes)?);
                     cursor += 4;
                 }
                 PropertyType::ReceiveMaximum => {
-                    receive_maximum = Some(read_u16(bytes)?);
+                    if receive_maximum.is_some() {
+                        return Err(Error::DuplicateProperty(prop));
+                    }
+                    let val = read_u16(bytes)?;
+                    // MQTT 5.0 §3.1.2.11.3: A value of 0 is a Protocol Error.
+                    if val == 0 {
+                        return Err(Error::InvalidReceiveMaximum);
+                    }
+                    receive_maximum = Some(val);
                     cursor += 2;
                 }
                 PropertyType::MaximumPacketSize => {
-                    max_packet_size = Some(read_u32(bytes)?);
+                    if max_packet_size.is_some() {
+                        return Err(Error::DuplicateProperty(prop));
+                    }
+                    let val = read_u32(bytes)?;
+                    // MQTT 5.0 §3.1.2.11.4: A value of 0 is a Protocol Error.
+                    if val == 0 {
+                        return Err(Error::InvalidPropertyValue(0x27));
+                    }
+                    max_packet_size = Some(val);
                     cursor += 4;
                 }
                 PropertyType::TopicAliasMaximum => {
+                    if topic_alias_max.is_some() {
+                        return Err(Error::DuplicateProperty(prop));
+                    }
                     topic_alias_max = Some(read_u16(bytes)?);
                     cursor += 2;
                 }
                 PropertyType::RequestResponseInformation => {
-                    request_response_info = Some(read_u8(bytes)?);
+                    if request_response_info.is_some() {
+                        return Err(Error::DuplicateProperty(prop));
+                    }
+                    let val = read_u8(bytes)?;
+                    // MQTT 5.0 §3.1.2.11.6: value MUST be 0 or 1.
+                    if val > 1 {
+                        return Err(Error::InvalidPropertyValue(0x19));
+                    }
+                    request_response_info = Some(val);
                     cursor += 1;
                 }
                 PropertyType::RequestProblemInformation => {
-                    request_problem_info = Some(read_u8(bytes)?);
+                    if request_problem_info.is_some() {
+                        return Err(Error::DuplicateProperty(prop));
+                    }
+                    let val = read_u8(bytes)?;
+                    // MQTT 5.0 §3.1.2.11.7: value MUST be 0 or 1.
+                    if val > 1 {
+                        return Err(Error::InvalidPropertyValue(0x17));
+                    }
+                    request_problem_info = Some(val);
                     cursor += 1;
                 }
                 PropertyType::UserProperty => {
@@ -225,11 +263,17 @@ impl ConnectProperties {
                     user_properties.push((key, value));
                 }
                 PropertyType::AuthenticationMethod => {
+                    if authentication_method.is_some() {
+                        return Err(Error::DuplicateProperty(prop));
+                    }
                     let method = read_mqtt_string(bytes)?;
                     cursor += 2 + method.len();
                     authentication_method = Some(method);
                 }
                 PropertyType::AuthenticationData => {
+                    if authentication_data.is_some() {
+                        return Err(Error::DuplicateProperty(prop));
+                    }
                     let data = read_mqtt_bytes(bytes)?;
                     cursor += 2 + data.len();
                     authentication_data = Some(data);
@@ -859,6 +903,95 @@ mod test {
             ConnectAuth::Password {
                 password: Bytes::from_static(b"\x00\xffproto\0buf"),
             }
+        );
+    }
+
+    // Minimal CONNECT: proto name + level + flags + keepalive + properties + empty client_id
+    // remaining = 10 (header) + props_len_field + props + 2 (client_id)
+
+    #[test]
+    fn connect_receive_maximum_zero_rejected() {
+        // properties: len=3, ReceiveMaximum(0x21)=0x0000
+        let stream = &[
+            0x10, 0x10, 0x00, 0x04, b'M', b'Q', b'T', b'T', 0x05, 0x02, 0x00, 0x00, 0x03, 0x21,
+            0x00, 0x00, 0x00, 0x00,
+        ];
+        let mut stream = BytesMut::from(&stream[..]);
+        let fixed_header = parse_fixed_header(stream.iter()).unwrap();
+        let bytes = stream.split_to(fixed_header.frame_length()).freeze();
+        let result = Connect::read(fixed_header, bytes);
+        assert!(
+            matches!(result, Err(Error::InvalidReceiveMaximum)),
+            "expected InvalidReceiveMaximum, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn connect_maximum_packet_size_zero_rejected() {
+        // properties: len=5, MaximumPacketSize(0x27)=0x00000000
+        let stream = &[
+            0x10, 0x12, 0x00, 0x04, b'M', b'Q', b'T', b'T', 0x05, 0x02, 0x00, 0x00, 0x05, 0x27,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let mut stream = BytesMut::from(&stream[..]);
+        let fixed_header = parse_fixed_header(stream.iter()).unwrap();
+        let bytes = stream.split_to(fixed_header.frame_length()).freeze();
+        let result = Connect::read(fixed_header, bytes);
+        assert!(
+            matches!(result, Err(Error::InvalidPropertyValue(0x27))),
+            "expected InvalidPropertyValue(0x27), got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn connect_request_response_info_out_of_range_rejected() {
+        // properties: len=2, RequestResponseInformation(0x19)=0x02
+        let stream = &[
+            0x10, 0x0F, 0x00, 0x04, b'M', b'Q', b'T', b'T', 0x05, 0x02, 0x00, 0x00, 0x02, 0x19,
+            0x02, 0x00, 0x00,
+        ];
+        let mut stream = BytesMut::from(&stream[..]);
+        let fixed_header = parse_fixed_header(stream.iter()).unwrap();
+        let bytes = stream.split_to(fixed_header.frame_length()).freeze();
+        let result = Connect::read(fixed_header, bytes);
+        assert!(
+            matches!(result, Err(Error::InvalidPropertyValue(0x19))),
+            "expected InvalidPropertyValue(0x19), got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn connect_request_problem_info_out_of_range_rejected() {
+        // properties: len=2, RequestProblemInformation(0x17)=0x02
+        let stream = &[
+            0x10, 0x0F, 0x00, 0x04, b'M', b'Q', b'T', b'T', 0x05, 0x02, 0x00, 0x00, 0x02, 0x17,
+            0x02, 0x00, 0x00,
+        ];
+        let mut stream = BytesMut::from(&stream[..]);
+        let fixed_header = parse_fixed_header(stream.iter()).unwrap();
+        let bytes = stream.split_to(fixed_header.frame_length()).freeze();
+        let result = Connect::read(fixed_header, bytes);
+        assert!(
+            matches!(result, Err(Error::InvalidPropertyValue(0x17))),
+            "expected InvalidPropertyValue(0x17), got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn connect_duplicate_receive_maximum_rejected() {
+        // Two ReceiveMaximum(0x21) properties: len=6, 0x21 0x00 0x01 0x21 0x00 0x02
+        // remaining = 10 + 1 + 6 + 2 = 19 = 0x13
+        let stream = &[
+            0x10, 0x13, 0x00, 0x04, b'M', b'Q', b'T', b'T', 0x05, 0x02, 0x00, 0x00, 0x06, 0x21,
+            0x00, 0x01, 0x21, 0x00, 0x02, 0x00, 0x00,
+        ];
+        let mut stream = BytesMut::from(&stream[..]);
+        let fixed_header = parse_fixed_header(stream.iter()).unwrap();
+        let bytes = stream.split_to(fixed_header.frame_length()).freeze();
+        let result = Connect::read(fixed_header, bytes);
+        assert!(
+            matches!(result, Err(Error::DuplicateProperty(0x21))),
+            "expected DuplicateProperty(0x21), got: {result:?}"
         );
     }
 }

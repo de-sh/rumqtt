@@ -133,6 +133,11 @@ impl Filter {
         while bytes.has_remaining() {
             let path = read_mqtt_string(bytes)?;
             let options = read_u8(bytes)?;
+            // MQTT 5.0 §3.8.3.1: bits 6 and 7 of the Subscription Options are reserved
+            // and MUST be set to 0. If they are not 0 it is a Malformed Packet.
+            if options & 0b1100_0000 != 0 {
+                return Err(Error::MalformedPacket);
+            }
             let requested_qos = options & 0b0000_0011;
 
             let nolocal = (options >> 2) & 0b0000_0001;
@@ -327,6 +332,24 @@ mod test {
         let result = props.write(&mut bytes);
 
         assert!(matches!(result, Err(Error::SubscriptionIdZero)));
+    }
+
+    #[test]
+    fn filter_reserved_bits_rejected() {
+        use super::super::parse_fixed_header;
+        // SUBSCRIBE: pkid=1, no properties, one filter "a" with options=0xC0 (bits 6+7 set)
+        // remaining = pkid(2) + props_len(1) + filter_len(2) + "a"(1) + options(1) = 7
+        let stream = &[
+            0x82u8, 0x07, 0x00, 0x01, 0x00, 0x00, 0x01, b'a', 0xC0,
+        ];
+        let mut stream = BytesMut::from(&stream[..]);
+        let fixed_header = parse_fixed_header(stream.iter()).unwrap();
+        let bytes = stream.split_to(fixed_header.frame_length()).freeze();
+        let result = Subscribe::read(fixed_header, bytes);
+        assert!(
+            matches!(result, Err(Error::MalformedPacket)),
+            "expected MalformedPacket for reserved bits set, got: {result:?}"
+        );
     }
 
     #[test]

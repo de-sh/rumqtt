@@ -55,6 +55,14 @@ pub enum Error {
     MalformedRemainingLength,
     #[error("Invalid property type = {0}")]
     InvalidPropertyType(u8),
+    #[error("Topic Alias value of 0 is a Protocol Error (MQTT 5.0 §3.3.2.3.4)")]
+    InvalidTopicAlias,
+    #[error("Receive Maximum value of 0 is a Protocol Error (MQTT 5.0 §3.1.2.11.3)")]
+    InvalidReceiveMaximum,
+    #[error("Property {0:#04x} appeared more than once in the same packet (MQTT 5.0 §3.1.2.11)")]
+    DuplicateProperty(u8),
+    #[error("Property value out of range for property {0:#04x}")]
+    InvalidPropertyValue(u8),
     /// More bytes required to frame packet. Argument
     /// implies minimum additional bytes required to
     /// proceed further

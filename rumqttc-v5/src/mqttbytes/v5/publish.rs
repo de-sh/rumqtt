@@ -201,23 +201,43 @@ impl PublishProperties {
 
             match property(prop)? {
                 PropertyType::PayloadFormatIndicator => {
+                    if payload_format_indicator.is_some() {
+                        return Err(Error::DuplicateProperty(prop));
+                    }
                     payload_format_indicator = Some(read_u8(bytes)?);
                     cursor += 1;
                 }
                 PropertyType::MessageExpiryInterval => {
+                    if message_expiry_interval.is_some() {
+                        return Err(Error::DuplicateProperty(prop));
+                    }
                     message_expiry_interval = Some(read_u32(bytes)?);
                     cursor += 4;
                 }
                 PropertyType::TopicAlias => {
-                    topic_alias = Some(read_u16(bytes)?);
+                    if topic_alias.is_some() {
+                        return Err(Error::DuplicateProperty(prop));
+                    }
+                    let alias = read_u16(bytes)?;
+                    // MQTT 5.0 §3.3.2.3.4: A Topic Alias of 0 is a Protocol Error.
+                    if alias == 0 {
+                        return Err(Error::InvalidTopicAlias);
+                    }
+                    topic_alias = Some(alias);
                     cursor += 2;
                 }
                 PropertyType::ResponseTopic => {
+                    if response_topic.is_some() {
+                        return Err(Error::DuplicateProperty(prop));
+                    }
                     let topic = read_mqtt_string(bytes)?;
                     cursor += 2 + topic.len();
                     response_topic = Some(topic);
                 }
                 PropertyType::CorrelationData => {
+                    if correlation_data.is_some() {
+                        return Err(Error::DuplicateProperty(prop));
+                    }
                     let data = read_mqtt_bytes(bytes)?;
                     cursor += 2 + data.len();
                     correlation_data = Some(data);
@@ -235,6 +255,9 @@ impl PublishProperties {
                     subscription_identifiers.push(id);
                 }
                 PropertyType::ContentType => {
+                    if content_type.is_some() {
+                        return Err(Error::DuplicateProperty(prop));
+                    }
                     let typ = read_mqtt_string(bytes)?;
                     cursor += 2 + typ.len();
                     content_type = Some(typ);
@@ -310,6 +333,35 @@ mod test {
     use super::*;
     use bytes::BytesMut;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn publish_duplicate_payload_format_indicator_rejected() {
+        // Two PayloadFormatIndicator(0x01) props in a QoS 0 PUBLISH
+        // PUBLISH fixed header: 0x30, remaining_len
+        // topic "a": 0x00 0x01 b'a'
+        // pkid: none (QoS 0)
+        // properties: len=4, 0x01 0x00 0x01 0x01 (PFI=0, then PFI=1 again)
+        // payload: empty
+        // remaining = 3 (topic) + 4+1 (props) + 0 (payload) = 8
+        let mut bytes = BytesMut::from(
+            &[
+                0x30u8, 0x08, 0x00, 0x01, b'a', // topic "a"
+                0x04,   // properties_len = 4
+                0x01, 0x00, // PayloadFormatIndicator = 0
+                0x01, 0x00, // PayloadFormatIndicator = 0 again (duplicate)
+            ][..],
+        );
+        let fixed_header = {
+            use super::super::parse_fixed_header;
+            parse_fixed_header(bytes.iter()).unwrap()
+        };
+        let packet_bytes = bytes.split_to(fixed_header.frame_length()).freeze();
+        let result = Publish::read(fixed_header, packet_bytes);
+        assert!(
+            matches!(result, Err(Error::DuplicateProperty(0x01))),
+            "expected DuplicateProperty(0x01), got: {result:?}"
+        );
+    }
 
     #[test]
     fn length_calculation() {

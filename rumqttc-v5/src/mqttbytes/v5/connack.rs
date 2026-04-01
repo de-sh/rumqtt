@@ -337,37 +337,77 @@ fn read_connack_property(
     cursor: &mut usize,
     properties: &mut ConnAckProperties,
 ) -> Result<(), Error> {
+    let prop_byte = property_type as u8;
     match property_type {
         PropertyType::SessionExpiryInterval => {
+            if properties.session_expiry_interval.is_some() {
+                return Err(Error::DuplicateProperty(prop_byte));
+            }
             properties.session_expiry_interval = Some(read_u32(bytes)?);
             *cursor += 4;
         }
         PropertyType::ReceiveMaximum => {
-            properties.receive_max = Some(read_u16(bytes)?);
+            if properties.receive_max.is_some() {
+                return Err(Error::DuplicateProperty(prop_byte));
+            }
+            let val = read_u16(bytes)?;
+            // MQTT 5.0 §3.2.2.3.3: A value of 0 is a Protocol Error.
+            if val == 0 {
+                return Err(Error::InvalidReceiveMaximum);
+            }
+            properties.receive_max = Some(val);
             *cursor += 2;
         }
         PropertyType::MaximumQos => {
-            properties.max_qos = Some(read_u8(bytes)?);
+            if properties.max_qos.is_some() {
+                return Err(Error::DuplicateProperty(prop_byte));
+            }
+            let val = read_u8(bytes)?;
+            // MQTT 5.0 §3.2.2.3.4: value MUST be 0 or 1.
+            if val > 1 {
+                return Err(Error::InvalidPropertyValue(0x24));
+            }
+            properties.max_qos = Some(val);
             *cursor += 1;
         }
         PropertyType::RetainAvailable => {
-            properties.retain_available = Some(read_u8(bytes)?);
+            if properties.retain_available.is_some() {
+                return Err(Error::DuplicateProperty(prop_byte));
+            }
+            let val = read_u8(bytes)?;
+            // MQTT 5.0 §3.2.2.3.5: value MUST be 0 or 1.
+            if val > 1 {
+                return Err(Error::InvalidPropertyValue(0x25));
+            }
+            properties.retain_available = Some(val);
             *cursor += 1;
         }
         PropertyType::AssignedClientIdentifier => {
+            if properties.assigned_client_identifier.is_some() {
+                return Err(Error::DuplicateProperty(prop_byte));
+            }
             let id = read_mqtt_string(bytes)?;
             *cursor += 2 + id.len();
             properties.assigned_client_identifier = Some(id);
         }
         PropertyType::MaximumPacketSize => {
+            if properties.max_packet_size.is_some() {
+                return Err(Error::DuplicateProperty(prop_byte));
+            }
             properties.max_packet_size = Some(read_u32(bytes)?);
             *cursor += 4;
         }
         PropertyType::TopicAliasMaximum => {
+            if properties.topic_alias_max.is_some() {
+                return Err(Error::DuplicateProperty(prop_byte));
+            }
             properties.topic_alias_max = Some(read_u16(bytes)?);
             *cursor += 2;
         }
         PropertyType::ReasonString => {
+            if properties.reason_string.is_some() {
+                return Err(Error::DuplicateProperty(prop_byte));
+            }
             let reason = read_mqtt_string(bytes)?;
             *cursor += 2 + reason.len();
             properties.reason_string = Some(reason);
@@ -379,37 +419,76 @@ fn read_connack_property(
             properties.user_properties.push((key, value));
         }
         PropertyType::WildcardSubscriptionAvailable => {
-            properties.wildcard_subscription_available = Some(read_u8(bytes)?);
+            if properties.wildcard_subscription_available.is_some() {
+                return Err(Error::DuplicateProperty(prop_byte));
+            }
+            let val = read_u8(bytes)?;
+            // MQTT 5.0 §3.2.2.3.11: value MUST be 0 or 1.
+            if val > 1 {
+                return Err(Error::InvalidPropertyValue(0x28));
+            }
+            properties.wildcard_subscription_available = Some(val);
             *cursor += 1;
         }
         PropertyType::SubscriptionIdentifierAvailable => {
-            properties.subscription_identifiers_available = Some(read_u8(bytes)?);
+            if properties.subscription_identifiers_available.is_some() {
+                return Err(Error::DuplicateProperty(prop_byte));
+            }
+            let val = read_u8(bytes)?;
+            // MQTT 5.0 §3.2.2.3.12: value MUST be 0 or 1.
+            if val > 1 {
+                return Err(Error::InvalidPropertyValue(0x29));
+            }
+            properties.subscription_identifiers_available = Some(val);
             *cursor += 1;
         }
         PropertyType::SharedSubscriptionAvailable => {
-            properties.shared_subscription_available = Some(read_u8(bytes)?);
+            if properties.shared_subscription_available.is_some() {
+                return Err(Error::DuplicateProperty(prop_byte));
+            }
+            let val = read_u8(bytes)?;
+            // MQTT 5.0 §3.2.2.3.13: value MUST be 0 or 1.
+            if val > 1 {
+                return Err(Error::InvalidPropertyValue(0x2A));
+            }
+            properties.shared_subscription_available = Some(val);
             *cursor += 1;
         }
         PropertyType::ServerKeepAlive => {
+            if properties.server_keep_alive.is_some() {
+                return Err(Error::DuplicateProperty(prop_byte));
+            }
             properties.server_keep_alive = Some(read_u16(bytes)?);
             *cursor += 2;
         }
         PropertyType::ResponseInformation => {
+            if properties.response_information.is_some() {
+                return Err(Error::DuplicateProperty(prop_byte));
+            }
             let info = read_mqtt_string(bytes)?;
             *cursor += 2 + info.len();
             properties.response_information = Some(info);
         }
         PropertyType::ServerReference => {
+            if properties.server_reference.is_some() {
+                return Err(Error::DuplicateProperty(prop_byte));
+            }
             let reference = read_mqtt_string(bytes)?;
             *cursor += 2 + reference.len();
             properties.server_reference = Some(reference);
         }
         PropertyType::AuthenticationMethod => {
+            if properties.authentication_method.is_some() {
+                return Err(Error::DuplicateProperty(prop_byte));
+            }
             let method = read_mqtt_string(bytes)?;
             *cursor += 2 + method.len();
             properties.authentication_method = Some(method);
         }
         PropertyType::AuthenticationData => {
+            if properties.authentication_data.is_some() {
+                return Err(Error::DuplicateProperty(prop_byte));
+            }
             let data = read_mqtt_bytes(bytes)?;
             *cursor += 2 + data.len();
             properties.authentication_data = Some(data);
@@ -481,10 +560,122 @@ fn connect_code(return_code: ConnectReturnCode) -> u8 {
 
 #[cfg(test)]
 mod test {
+    use super::super::parse_fixed_header;
     use super::super::test::{USER_PROP_KEY, USER_PROP_VAL};
     use super::*;
     use bytes::BytesMut;
     use pretty_assertions::assert_eq;
+
+    // Helpers: build a minimal CONNACK with a single 1-byte property
+    // CONNACK fixed header: 0x20, remaining_len
+    // Variable header: session_present(1) + return_code(1) + properties
+    // properties: len_byte + prop_id + value
+
+    fn connack_with_byte_prop(prop_id: u8, value: u8) -> BytesMut {
+        // remaining = 2 (flags+code) + 1 (props_len) + 1 (prop_id) + 1 (value) = 5
+        let mut buf = BytesMut::new();
+        buf.extend_from_slice(&[0x20, 0x05, 0x00, 0x00, 0x02, prop_id, value]);
+        buf
+    }
+
+    #[test]
+    fn connack_receive_maximum_zero_rejected() {
+        // ReceiveMaximum(0x21) = 0x0000 → remaining = 2 + 1 + 1 + 2 = 6
+        let mut buf = BytesMut::new();
+        buf.extend_from_slice(&[0x20, 0x06, 0x00, 0x00, 0x03, 0x21, 0x00, 0x00]);
+        let fixed_header = parse_fixed_header(buf.iter()).unwrap();
+        let bytes = buf.split_to(fixed_header.frame_length()).freeze();
+        let result = ConnAck::read(fixed_header, bytes);
+        assert!(
+            matches!(result, Err(Error::InvalidReceiveMaximum)),
+            "expected InvalidReceiveMaximum, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn connack_maximum_qos_out_of_range_rejected() {
+        // MaximumQos(0x24) = 2 is valid (0-1 only per spec → wait, actually MQTT 5.0 allows 0 or 1)
+        // Value 2 should be rejected
+        let mut buf = connack_with_byte_prop(0x24, 2);
+        let fixed_header = parse_fixed_header(buf.iter()).unwrap();
+        let bytes = buf.split_to(fixed_header.frame_length()).freeze();
+        let result = ConnAck::read(fixed_header, bytes);
+        assert!(
+            matches!(result, Err(Error::InvalidPropertyValue(0x24))),
+            "expected InvalidPropertyValue(0x24), got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn connack_retain_available_out_of_range_rejected() {
+        let mut buf = connack_with_byte_prop(0x25, 2);
+        let fixed_header = parse_fixed_header(buf.iter()).unwrap();
+        let bytes = buf.split_to(fixed_header.frame_length()).freeze();
+        let result = ConnAck::read(fixed_header, bytes);
+        assert!(
+            matches!(result, Err(Error::InvalidPropertyValue(0x25))),
+            "expected InvalidPropertyValue(0x25), got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn connack_wildcard_subscription_available_out_of_range_rejected() {
+        let mut buf = connack_with_byte_prop(0x28, 2);
+        let fixed_header = parse_fixed_header(buf.iter()).unwrap();
+        let bytes = buf.split_to(fixed_header.frame_length()).freeze();
+        let result = ConnAck::read(fixed_header, bytes);
+        assert!(
+            matches!(result, Err(Error::InvalidPropertyValue(0x28))),
+            "expected InvalidPropertyValue(0x28), got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn connack_subscription_identifiers_available_out_of_range_rejected() {
+        let mut buf = connack_with_byte_prop(0x29, 2);
+        let fixed_header = parse_fixed_header(buf.iter()).unwrap();
+        let bytes = buf.split_to(fixed_header.frame_length()).freeze();
+        let result = ConnAck::read(fixed_header, bytes);
+        assert!(
+            matches!(result, Err(Error::InvalidPropertyValue(0x29))),
+            "expected InvalidPropertyValue(0x29), got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn connack_shared_subscription_available_out_of_range_rejected() {
+        let mut buf = connack_with_byte_prop(0x2A, 2);
+        let fixed_header = parse_fixed_header(buf.iter()).unwrap();
+        let bytes = buf.split_to(fixed_header.frame_length()).freeze();
+        let result = ConnAck::read(fixed_header, bytes);
+        assert!(
+            matches!(result, Err(Error::InvalidPropertyValue(0x2A))),
+            "expected InvalidPropertyValue(0x2A), got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn connack_duplicate_session_expiry_interval_rejected() {
+        // Two SessionExpiryInterval(0x11=17) props
+        // remaining = 2 (flags+code) + 1+9 (props) = 12
+        // props: len=9, 0x11 0x00 0x00 0x00 0x01 0x11 0x00 0x00 0x00 0x02 (but len byte is 9 not 10?)
+        // Actually: len=10, two SEI props each 5 bytes → remaining = 2+1+10 = 13
+        let mut buf = BytesMut::new();
+        buf.extend_from_slice(&[
+            0x20, 0x0D, // CONNACK, remaining=13
+            0x00, 0x00, // session_present=0, return_code=0 (Success)
+            0x0A, // properties_len = 10
+            0x11, 0x00, 0x00, 0x00, 0x01, // SessionExpiryInterval = 1
+            0x11, 0x00, 0x00, 0x00, 0x02, // SessionExpiryInterval = 2 (duplicate)
+        ]);
+        let fixed_header = parse_fixed_header(buf.iter()).unwrap();
+        let bytes = buf.split_to(fixed_header.frame_length()).freeze();
+        let result = ConnAck::read(fixed_header, bytes);
+        assert!(
+            matches!(result, Err(Error::DuplicateProperty(0x11))),
+            "expected DuplicateProperty(0x11), got: {result:?}"
+        );
+    }
 
     #[test]
     fn length_calculation() {
