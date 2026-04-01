@@ -8,10 +8,14 @@ pub fn profile(name: &str, guard: &ProfilerGuard) {
     if let Ok(report) = guard.report().build() {
         let mut file = File::create(name).unwrap();
         let profile = report.pprof().unwrap();
-
         let mut content = Vec::new();
         profile.encode(&mut content).unwrap();
         file.write_all(&content).unwrap();
+
+        let svg_name = name.replace(".pb", ".svg");
+        let svg_file = File::create(&svg_name).unwrap();
+        report.flamegraph(svg_file).unwrap();
+        println!("CPU flamegraph  → {svg_name}");
     }
 }
 

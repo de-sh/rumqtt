@@ -22,6 +22,7 @@ tokio = { version = "1", features = ["full"] }
 clap = { version = "4.5", features = ["derive"] }
 anyhow = "1"
 rand = "0.10"
+dhat = "0.3"
 # paho-mqtt = { git = "https://github.com/eclipse/paho.mqtt.rust" }
 # paho-mqtt = "0.7"
 
@@ -64,3 +65,7 @@ path = "parsers/nats.rs"
 [[bin]]
 name = "rumqttv5bench"
 path = "clients/rumqttv5bench.rs"
+
+[[bin]]
+name = "heap_profile"
+path = "clients/heap_profile.rs"

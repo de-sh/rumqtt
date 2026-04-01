@@ -25,3 +25,11 @@ debug = false
 codegen-units = 1
 lto = true
 strip = true
+
+# Use this profile for profiling: retains debug symbols for readable flamegraphs
+# while keeping release-level optimizations.
+# Usage: cargo build --profile profiling -p benchmarks --bin <name>
+[profile.profiling]
+inherits = "release"
+debug = 1
+strip = false
