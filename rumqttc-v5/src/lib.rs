@@ -355,6 +355,10 @@ pub struct MqttOptions {
     /// Upper limit on maximum number of inflight requests.
     /// The server may set its own maximum inflight limit, the smaller of the two will be used.
     outgoing_inflight_upper_limit: Option<u16>,
+    /// Maximum number of packets allowed in the pending (retransmit) queue.
+    /// On reconnect, if the queue exceeds this limit the excess entries are dropped.
+    /// Defaults to `usize::MAX` (unbounded).
+    max_pending: usize,
     #[cfg(feature = "websocket")]
     request_modifier: Option<RequestModifierFn>,
     #[cfg(feature = "websocket")]
@@ -396,6 +400,7 @@ impl MqttOptions {
             #[cfg(feature = "proxy")]
             proxy: None,
             outgoing_inflight_upper_limit: None,
+            max_pending: usize::MAX,
             #[cfg(feature = "websocket")]
             request_modifier: None,
             #[cfg(feature = "websocket")]
@@ -1124,6 +1129,21 @@ impl MqttOptions {
         self.outgoing_inflight_upper_limit
     }
 
+    /// Set the maximum number of packets allowed in the pending retransmit queue.
+    ///
+    /// When reconnecting, if accumulated pending packets exceed this limit the excess
+    /// will be dropped (oldest first) and a warning will be logged.
+    /// The default is `usize::MAX` (unbounded).
+    pub const fn set_max_pending(&mut self, max: usize) -> &mut Self {
+        self.max_pending = max;
+        self
+    }
+
+    /// Maximum number of packets allowed in the pending retransmit queue.
+    pub const fn max_pending(&self) -> usize {
+        self.max_pending
+    }
+
     pub fn set_auth_manager(&mut self, auth_manager: Arc<Mutex<dyn AuthManager>>) -> &mut Self {
         self.auth_manager = Some(auth_manager);
         self
@@ -1353,6 +1373,7 @@ impl Debug for MqttOptions {
             .field("connect_timeout", &self.connect_timeout)
             .field("manual_acks", &self.manual_acks)
             .field("connect properties", &self.connect_properties)
+            .field("max_pending", &self.max_pending)
             .finish_non_exhaustive()
     }
 }

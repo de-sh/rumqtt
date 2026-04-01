@@ -219,6 +219,18 @@ impl EventLoop {
                 self.pending.push_back(envelope);
             }
         }
+
+        // Enforce the pending queue cap. Truncate from the back (newest entries) so that
+        // in-flight packets (at the front) are retransmitted first on reconnect.
+        let max_pending = self.options.max_pending();
+        if self.pending.len() > max_pending {
+            let dropped = self.pending.len() - max_pending;
+            warn!(
+                "Pending queue exceeded max_pending={}: dropping {} packet(s)",
+                max_pending, dropped
+            );
+            self.pending.truncate(max_pending);
+        }
     }
 
     /// Number of pending requests queued for retransmission.
@@ -1256,6 +1268,29 @@ mod tests {
         assert_eq!(
             notice.wait_async().await.unwrap_err(),
             PublishNoticeError::SessionReset
+        );
+    }
+
+    #[test]
+    fn clean_truncates_pending_to_max_pending() {
+        let mut options = MqttOptions::new("test-client", "localhost");
+        options.set_max_pending(2);
+        let (mut eventloop, request_tx) = EventLoop::new_for_async_client(options, 10);
+
+        // Send 5 requests into the channel; clean() drains them into pending.
+        for _ in 0..5 {
+            request_tx
+                .send(RequestEnvelope::plain(Request::PingReq))
+                .unwrap();
+        }
+
+        eventloop.clean();
+
+        // Only 2 entries should remain (truncated from the back).
+        assert_eq!(
+            eventloop.pending_len(),
+            2,
+            "pending queue should be capped at max_pending=2"
         );
     }
 }
