@@ -61,6 +61,6 @@ path = "parsers/v5.rs"
 name = "natsparser"
 path = "parsers/nats.rs"
 
-[[bin]]
-name = "rumqttv5bench"
-path = "clients/rumqttv5bench.rs"
+# [[bin]]
+# name = "rumqttv5bench"
+# path = "clients/rumqttv5bench.rs"
