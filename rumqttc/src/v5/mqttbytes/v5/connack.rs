@@ -527,4 +527,81 @@ mod test {
         assert_eq!(size_from_write, size_from_bytes);
         assert_eq!(size_from_size, size_from_bytes);
     }
+
+    #[test]
+    fn connack_with_all_properties() {
+        let props = ConnAckProperties {
+            session_expiry_interval: Some(120),
+            receive_max: Some(100),
+            max_qos: Some(1),
+            retain_available: Some(1),
+            max_packet_size: Some(65536),
+            assigned_client_identifier: Some("server-assigned-id".to_string()),
+            topic_alias_max: Some(10),
+            reason_string: Some("all good".to_string()),
+            user_properties: vec![("key".to_string(), "value".to_string())],
+            wildcard_subscription_available: Some(1),
+            subscription_identifiers_available: Some(1),
+            shared_subscription_available: Some(0),
+            server_keep_alive: Some(30),
+            response_information: Some("/response".to_string()),
+            server_reference: Some("other.broker.example".to_string()),
+            authentication_method: Some("PLAIN".to_string()),
+            authentication_data: Some(bytes::Bytes::from(vec![1, 2, 3])),
+        };
+
+        let pkt = ConnAck {
+            session_present: true,
+            code: ConnectReturnCode::Success,
+            properties: Some(props.clone()),
+        };
+
+        let mut buf = BytesMut::new();
+        pkt.write(&mut buf).unwrap();
+
+        let fixed_header = super::super::check(buf.iter(), None).unwrap();
+        let decoded = ConnAck::read(fixed_header, buf.freeze()).unwrap();
+
+        assert_eq!(decoded.session_present, true);
+        assert_eq!(decoded.code, ConnectReturnCode::Success);
+        let decoded_props = decoded.properties.unwrap();
+        assert_eq!(
+            decoded_props.session_expiry_interval,
+            props.session_expiry_interval
+        );
+        assert_eq!(decoded_props.receive_max, props.receive_max);
+        assert_eq!(decoded_props.max_qos, props.max_qos);
+        assert_eq!(decoded_props.retain_available, props.retain_available);
+        assert_eq!(decoded_props.max_packet_size, props.max_packet_size);
+        assert_eq!(
+            decoded_props.assigned_client_identifier,
+            props.assigned_client_identifier
+        );
+        assert_eq!(decoded_props.topic_alias_max, props.topic_alias_max);
+        assert_eq!(decoded_props.reason_string, props.reason_string);
+        assert_eq!(decoded_props.user_properties, props.user_properties);
+        assert_eq!(
+            decoded_props.wildcard_subscription_available,
+            props.wildcard_subscription_available
+        );
+        assert_eq!(
+            decoded_props.subscription_identifiers_available,
+            props.subscription_identifiers_available
+        );
+        assert_eq!(
+            decoded_props.shared_subscription_available,
+            props.shared_subscription_available
+        );
+        assert_eq!(decoded_props.server_keep_alive, props.server_keep_alive);
+        assert_eq!(
+            decoded_props.response_information,
+            props.response_information
+        );
+        assert_eq!(decoded_props.server_reference, props.server_reference);
+        assert_eq!(
+            decoded_props.authentication_method,
+            props.authentication_method
+        );
+        assert_eq!(decoded_props.authentication_data, props.authentication_data);
+    }
 }
