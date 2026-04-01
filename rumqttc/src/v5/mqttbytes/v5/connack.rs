@@ -233,7 +233,12 @@ impl ConnAckProperties {
                     cursor += 4;
                 }
                 PropertyType::ReceiveMaximum => {
-                    receive_max = Some(read_u16(bytes)?);
+                    let val = read_u16(bytes)?;
+                    // MQTT 5.0 §3.2.2.3.3: Receive Maximum value of 0 is not permitted
+                    if val == 0 {
+                        return Err(Error::InvalidPropertyType(0x21));
+                    }
+                    receive_max = Some(val);
                     cursor += 2;
                 }
                 PropertyType::MaximumQos => {
@@ -603,5 +608,37 @@ mod test {
             props.authentication_method
         );
         assert_eq!(decoded_props.authentication_data, props.authentication_data);
+    }
+
+    #[test]
+    fn connack_receive_maximum_zero_rejected() {
+        // Craft a CONNACK with Receive Maximum property (0x21) = 0, which is forbidden
+        // Byte layout: 0x20 fixed, remaining_len, session_present=0, code=0x00,
+        // properties_len=3, property_id=0x21, value=0x0000
+        let mut buf = BytesMut::new();
+        buf.put_u8(0x20); // CONNACK fixed header
+        buf.put_u8(7); // remaining length: 1+1+1+1+2 = 6? Let's calculate:
+                       // session_present(1) + code(1) + props_len(1=3) + prop_id(1) + u16(2) = 6... remaining=6
+        buf.clear();
+
+        // Build it properly with write helpers
+        let inner = [
+            0x00u8, // session_present flags
+            0x00,   // return code = Success
+            0x03,   // properties length = 3
+            0x21,   // property id: Receive Maximum
+            0x00, 0x00, // value = 0 (invalid)
+        ];
+        let mut stream = BytesMut::new();
+        stream.put_u8(0x20); // CONNACK type
+        stream.put_u8(inner.len() as u8); // remaining length
+        stream.extend_from_slice(&inner);
+
+        let fixed_header = super::super::check(stream.iter(), None).unwrap();
+        let pkt = stream.freeze();
+        assert!(matches!(
+            ConnAck::read(fixed_header, pkt),
+            Err(Error::InvalidPropertyType(0x21))
+        ));
     }
 }
