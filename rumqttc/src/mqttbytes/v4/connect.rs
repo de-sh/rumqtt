@@ -79,6 +79,10 @@ impl Connect {
         };
 
         let connect_flags = read_u8(&mut bytes)?;
+        // [MQTT-3.1.2-3]: Reserved bit (bit 0) of Connect Flags MUST be 0
+        if connect_flags & 0x01 != 0 {
+            return Err(Error::MalformedPacket);
+        }
         let clean_session = (connect_flags & 0b10) != 0;
         let keep_alive = read_u16(&mut bytes)?;
 
@@ -412,5 +416,61 @@ mod test {
         // println!("{:?}", sample_bytes());
 
         assert_eq!(buf, sample_bytes());
+    }
+
+    #[test]
+    fn connect_reserved_bit_must_be_zero() {
+        // Same as connect_parsing_works but connect_flags has bit 0 set (0b1100_1111 → 0b1100_1110 | 0x01)
+        let mut stream = bytes::BytesMut::new();
+        let packetstream = &[
+            0x10,
+            39, // packet type, flags and remaining len
+            0x00,
+            0x04,
+            b'M',
+            b'Q',
+            b'T',
+            b'T',
+            0x04,
+            0b1100_1111, // connect_flags: bit 0 (reserved) set to 1 — MUST be rejected
+            0x00,
+            0x0a, // keep alive = 10 sec
+            0x00,
+            0x04,
+            b't',
+            b'e',
+            b's',
+            b't', // client_id
+            0x00,
+            0x02,
+            b'/',
+            b'a', // will topic = '/a'
+            0x00,
+            0x07,
+            b'o',
+            b'f',
+            b'f',
+            b'l',
+            b'i',
+            b'n',
+            b'e', // will msg = 'offline'
+            0x00,
+            0x04,
+            b'r',
+            b'u',
+            b'm',
+            b'q', // username = 'rumq'
+            0x00,
+            0x02,
+            b'm',
+            b'q', // password = 'mq'
+        ];
+        stream.extend_from_slice(&packetstream[..]);
+        let fixed_header = parse_fixed_header(stream.iter()).unwrap();
+        let connect_bytes = stream.split_to(fixed_header.frame_length()).freeze();
+        assert!(matches!(
+            Connect::read(fixed_header, connect_bytes),
+            Err(Error::MalformedPacket)
+        ));
     }
 }
