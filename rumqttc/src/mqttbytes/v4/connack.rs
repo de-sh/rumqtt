@@ -43,6 +43,12 @@ impl ConnAck {
 
         let session_present = (flags & 0x01) == 1;
         let code = connect_return(return_code)?;
+
+        // [MQTT-3.2.2-4]: If return code is non-zero, Session Present MUST be 0
+        if code != ConnectReturnCode::Success && session_present {
+            return Err(Error::MalformedPacket);
+        }
+
         let connack = ConnAck {
             session_present,
             code,
@@ -127,5 +133,19 @@ mod test {
         let mut buf = BytesMut::new();
         connack.write(&mut buf).unwrap();
         assert_eq!(buf, vec![0b0010_0000, 0x02, 0x01, 0x00]);
+    }
+
+    #[test]
+    fn connack_session_present_with_nonzero_return_code_rejected() {
+        // session_present=1 (0x01), return code=1 (RefusedProtocolVersion) — MUST be rejected
+        let mut stream = bytes::BytesMut::new();
+        let packetstream = &[0b0010_0000, 0x02, 0x01, 0x01, 0xDE, 0xAD];
+        stream.extend_from_slice(&packetstream[..]);
+        let fixed_header = parse_fixed_header(stream.iter()).unwrap();
+        let connack_bytes = stream.split_to(fixed_header.frame_length()).freeze();
+        assert!(matches!(
+            ConnAck::read(fixed_header, connack_bytes),
+            Err(Error::MalformedPacket)
+        ));
     }
 }
