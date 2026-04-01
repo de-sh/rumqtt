@@ -2031,11 +2031,17 @@ mod test {
         mqtt.outgoing_publish_with_notice(collided, Some(collided_tx))
             .unwrap();
 
-        assert!(mqtt.collision.is_some(), "collision should be set before clean");
+        assert!(
+            mqtt.collision.is_some(),
+            "collision should be set before clean"
+        );
 
         // Session reset: collision must be cleared so the slot is available in the next session.
         mqtt.clean();
 
-        assert!(mqtt.collision.is_none(), "collision must be cleared by clean()");
+        assert!(
+            mqtt.collision.is_none(),
+            "collision must be cleared by clean()"
+        );
     }
 }

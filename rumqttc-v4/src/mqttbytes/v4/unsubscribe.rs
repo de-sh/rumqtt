@@ -85,7 +85,10 @@ mod tests {
         let bytes = stream.split_to(fixed_header.frame_length()).freeze();
         let result = Unsubscribe::read(fixed_header, bytes);
         assert!(
-            matches!(result, Err(Error::MalformedPacket) | Err(Error::InsufficientBytes(_))),
+            matches!(
+                result,
+                Err(Error::MalformedPacket) | Err(Error::InsufficientBytes(_))
+            ),
             "expected error for remaining_len < 2, got: {result:?}"
         );
     }

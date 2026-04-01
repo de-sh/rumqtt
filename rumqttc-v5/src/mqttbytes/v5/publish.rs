@@ -346,7 +346,7 @@ mod test {
         let mut bytes = BytesMut::from(
             &[
                 0x30u8, 0x08, 0x00, 0x01, b'a', // topic "a"
-                0x04,   // properties_len = 4
+                0x04, // properties_len = 4
                 0x01, 0x00, // PayloadFormatIndicator = 0
                 0x01, 0x00, // PayloadFormatIndicator = 0 again (duplicate)
             ][..],

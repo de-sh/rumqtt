@@ -339,9 +339,7 @@ mod test {
         use super::super::parse_fixed_header;
         // SUBSCRIBE: pkid=1, no properties, one filter "a" with options=0xC0 (bits 6+7 set)
         // remaining = pkid(2) + props_len(1) + filter_len(2) + "a"(1) + options(1) = 7
-        let stream = &[
-            0x82u8, 0x07, 0x00, 0x01, 0x00, 0x00, 0x01, b'a', 0xC0,
-        ];
+        let stream = &[0x82u8, 0x07, 0x00, 0x01, 0x00, 0x00, 0x01, b'a', 0xC0];
         let mut stream = BytesMut::from(&stream[..]);
         let fixed_header = parse_fixed_header(stream.iter()).unwrap();
         let bytes = stream.split_to(fixed_header.frame_length()).freeze();
