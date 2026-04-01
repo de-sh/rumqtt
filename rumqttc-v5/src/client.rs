@@ -113,9 +113,9 @@ impl From<Cow<'_, str>> for PublishTopic {
 /// Client Error
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
-    #[error("Failed to send mqtt requests to eventloop")]
+    #[error("Channel send failed: eventloop may have dropped")]
     Request(Box<Request>),
-    #[error("Failed to send mqtt requests to eventloop")]
+    #[error("Channel full: request dropped (eventloop is busy or disconnected)")]
     TryRequest(Box<Request>),
     #[error("Tracked request API is unavailable for this client instance")]
     TrackingUnavailable,

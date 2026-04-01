@@ -8,6 +8,7 @@ pub use mqttbytes_core::{QoS, has_wildcards, matches, qos, valid_filter, valid_t
 
 /// Error during serialization and deserialization
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error("Invalid return code received as response for connect = {0}")]
     InvalidConnectReturnCode(u8),

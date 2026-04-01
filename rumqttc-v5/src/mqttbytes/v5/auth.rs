@@ -77,9 +77,15 @@ impl Auth {
 
         let code = AuthReasonCode::read(&mut bytes)?;
         let properties = AuthProperties::read(&mut bytes)?;
-        let auth = Self { code, properties };
 
-        Ok(auth)
+        // MQTT 5.0 §4.13: The reason code and property length can be omitted if the
+        // reason code is 0x00 (Success) and there are no properties. Conversely, a
+        // Success AUTH packet with properties present is a Protocol Error.
+        if matches!(code, AuthReasonCode::Success) && properties.is_some() {
+            return Err(Error::InvalidPropertyValue(0xF0));
+        }
+
+        Ok(Self { code, properties })
     }
 
     pub fn write(&self, buffer: &mut BytesMut) -> Result<usize, Error> {
@@ -234,5 +240,29 @@ mod test {
 
         assert_eq!(size_from_write, size_from_bytes);
         assert_eq!(size_from_size, size_from_bytes);
+    }
+
+    #[test]
+    fn auth_success_with_properties_rejected() {
+        // MQTT 5.0 §4.13: AUTH Success (0x00) MUST NOT carry properties.
+        // Build a minimal AUTH packet: fixed=0xF0, remaining=4, code=0x00, props_len=1, method_id=0x15, len=0x00
+        // (A property field of length 0 still counts as "properties present".)
+        use super::super::parse_fixed_header;
+        let stream: &[u8] = &[
+            0xF0, // AUTH packet type
+            0x06, // remaining_len = 6 (1 reason + 1 props_len + 1 prop_id + 2 str_len + 1 char)
+            0x00, // reason code = Success
+            0x03, // properties_len = 3
+            0x15, // Authentication Method property id
+            0x00, 0x01, b'x', // string "x"
+        ];
+        let mut stream = BytesMut::from(stream);
+        let fixed_header = parse_fixed_header(stream.iter()).unwrap();
+        let bytes = stream.split_to(fixed_header.frame_length()).freeze();
+        let result = Auth::read(fixed_header, bytes);
+        assert!(
+            matches!(result, Err(Error::InvalidPropertyValue(0xF0))),
+            "expected InvalidPropertyValue for Success+properties, got: {result:?}"
+        );
     }
 }

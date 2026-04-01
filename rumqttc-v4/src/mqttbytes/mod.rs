@@ -14,6 +14,7 @@ pub use mqttbytes_core::{QoS, has_wildcards, matches, valid_filter, valid_topic}
 
 /// Error during serialization and deserialization
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error("Expected Connect, received: {0:?}")]
     NotConnect(PacketType),
