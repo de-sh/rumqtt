@@ -140,6 +140,10 @@ pub struct EventLoop {
     network: Option<Network>,
     /// Keep alive time
     keepalive_timeout: Option<Pin<Box<Sleep>>>,
+    /// Placeholder sleep used in `select!` when keepalive is disabled.
+    /// Allocated lazily on the first `select()` call (which is always within a Tokio context)
+    /// to avoid a `Box::pin` allocation on every subsequent `poll()`.
+    no_sleep: Option<Pin<Box<Sleep>>>,
 }
 
 /// Events which can be yielded by the event loop
@@ -192,6 +196,7 @@ impl EventLoop {
             pending,
             network: None,
             keepalive_timeout: None,
+            no_sleep: None,
         }
     }
 
@@ -321,7 +326,11 @@ impl EventLoop {
             return Ok(event);
         }
 
-        let mut no_sleep = Box::pin(time::sleep(Duration::ZERO));
+        // Initialize no_sleep once on first entry (requires Tokio context, hence not in new()).
+        if self.no_sleep.is_none() {
+            self.no_sleep = Some(Box::pin(time::sleep(Duration::MAX)));
+        }
+
         // this loop is necessary since self.incoming.pop_front() might return None. In that case,
         // instead of returning a None event, we try again.
         select! {
@@ -439,7 +448,7 @@ impl EventLoop {
             },
             // We generate pings irrespective of network activity. This keeps the ping logic
             // simple. We can change this behavior in future if necessary (to prevent extra pings)
-            () = self.keepalive_timeout.as_mut().unwrap_or(&mut no_sleep),
+            () = self.keepalive_timeout.as_mut().unwrap_or(self.no_sleep.as_mut().unwrap()),
                 if self.keepalive_timeout.is_some() && !self.options.keep_alive.is_zero() => {
                     let timeout = self.keepalive_timeout.as_mut().unwrap();
                     timeout.as_mut().reset(Instant::now() + self.options.keep_alive);
