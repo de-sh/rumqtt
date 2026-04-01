@@ -321,6 +321,10 @@ impl MqttState {
         self.await_pingresp = false;
         self.collision_ping_count = 0;
         self.inflight = 0;
+        // A collision-blocked publish is not retransmitted on reconnect: the broker
+        // never acked it, so we can't safely replay it without risking duplication.
+        // Clear it so the slot is available for new publishes in the next session.
+        self.clear_collision();
         pending
     }
 
@@ -2012,5 +2016,26 @@ mod test {
 
         // should ping
         mqtt.outgoing_ping().unwrap();
+    }
+
+    #[test]
+    fn clean_clears_collision() {
+        // Trigger a collision: send a publish, then attempt a second one with the same pkid
+        // so the second is parked in `collision`.
+        let mut mqtt = build_mqttstate();
+        queue_publish_with_notice(&mut mqtt, build_outgoing_publish(QoS::AtLeastOnce));
+
+        let (collided_tx, _notice) = PublishNoticeTx::new();
+        let mut collided = build_outgoing_publish(QoS::AtLeastOnce);
+        collided.pkid = 1;
+        mqtt.outgoing_publish_with_notice(collided, Some(collided_tx))
+            .unwrap();
+
+        assert!(mqtt.collision.is_some(), "collision should be set before clean");
+
+        // Session reset: collision must be cleared so the slot is available in the next session.
+        mqtt.clean();
+
+        assert!(mqtt.collision.is_none(), "collision must be cleared by clean()");
     }
 }
