@@ -264,11 +264,18 @@ impl AsyncClient {
         };
 
         let (notice_tx, notice) = PublishNoticeTx::new();
-        request_tx
-            .send_async(RequestEnvelope::tracked_publish(publish, notice_tx))
-            .await
-            .map_err(map_send_envelope_error)?;
-        Ok(notice)
+        let envelope = RequestEnvelope::tracked_publish(publish, notice_tx);
+        match request_tx.try_send(envelope) {
+            Ok(()) => Ok(notice),
+            Err(TrySendError::Full(e)) => request_tx
+                .send_async(e)
+                .await
+                .map_err(map_send_envelope_error)
+                .map(|()| notice),
+            Err(TrySendError::Disconnected(e)) => {
+                Err(map_try_send_envelope_error(TrySendError::Disconnected(e)))
+            }
+        }
     }
 
     fn try_send_tracked_publish(&self, publish: Publish) -> Result<PublishNotice, ClientError> {
@@ -292,11 +299,18 @@ impl AsyncClient {
         };
 
         let (notice_tx, notice) = RequestNoticeTx::new();
-        request_tx
-            .send_async(RequestEnvelope::tracked_subscribe(subscribe, notice_tx))
-            .await
-            .map_err(map_send_envelope_error)?;
-        Ok(notice)
+        let envelope = RequestEnvelope::tracked_subscribe(subscribe, notice_tx);
+        match request_tx.try_send(envelope) {
+            Ok(()) => Ok(notice),
+            Err(TrySendError::Full(e)) => request_tx
+                .send_async(e)
+                .await
+                .map_err(map_send_envelope_error)
+                .map(|()| notice),
+            Err(TrySendError::Disconnected(e)) => {
+                Err(map_try_send_envelope_error(TrySendError::Disconnected(e)))
+            }
+        }
     }
 
     fn try_send_tracked_subscribe(
@@ -323,11 +337,18 @@ impl AsyncClient {
         };
 
         let (notice_tx, notice) = RequestNoticeTx::new();
-        request_tx
-            .send_async(RequestEnvelope::tracked_unsubscribe(unsubscribe, notice_tx))
-            .await
-            .map_err(map_send_envelope_error)?;
-        Ok(notice)
+        let envelope = RequestEnvelope::tracked_unsubscribe(unsubscribe, notice_tx);
+        match request_tx.try_send(envelope) {
+            Ok(()) => Ok(notice),
+            Err(TrySendError::Full(e)) => request_tx
+                .send_async(e)
+                .await
+                .map_err(map_send_envelope_error)
+                .map(|()| notice),
+            Err(TrySendError::Disconnected(e)) => {
+                Err(map_try_send_envelope_error(TrySendError::Disconnected(e)))
+            }
+        }
     }
 
     fn try_send_tracked_unsubscribe(
