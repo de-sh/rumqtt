@@ -5,7 +5,7 @@ use super::mqttbytes::v5::{
     Unsubscribe,
 };
 use super::mqttbytes::{self, Error as MqttError, QoS};
-use crate::notice::{PublishNoticeTx, RequestNoticeTx, TrackedNoticeTx};
+use crate::notice::{AckOfPub, PublishNoticeTx, RequestNoticeTx, TrackedNoticeTx};
 use crate::{NoticeFailureReason, PublishNoticeError, RequestNoticeError};
 
 use super::{AuthManager, Event, Incoming, Outgoing, Request};
@@ -395,7 +395,7 @@ impl MqttState {
     ) -> Result<Option<Packet>, StateError> {
         let (packet, flush_notice) = self.handle_outgoing_packet_with_notice(request, None)?;
         if let Some(tx) = flush_notice {
-            tx.success();
+            tx.success(AckOfPub::None);
         }
         Ok(packet)
     }
@@ -671,7 +671,7 @@ impl MqttState {
                 tx.error(PublishNoticeError::V5PubAck(puback.reason));
             }
         } else if let Some(tx) = notice {
-            tx.success();
+            tx.success(AckOfPub::PubAck(puback.pkid));
         }
 
         Ok(self.replay_collision_publish(puback.pkid))
@@ -751,7 +751,7 @@ impl MqttState {
                 tx.error(PublishNoticeError::V5PubComp(pubcomp.reason));
             }
         } else if let Some(tx) = notice {
-            tx.success();
+            tx.success(AckOfPub::PubComp(pubcomp.pkid));
         }
 
         Ok(self.replay_collision_publish(pubcomp.pkid))
@@ -813,7 +813,7 @@ impl MqttState {
     fn outgoing_publish(&mut self, publish: Publish) -> Result<Option<Packet>, StateError> {
         let (packet, flush_notice) = self.outgoing_publish_with_notice(publish, None)?;
         if let Some(tx) = flush_notice {
-            tx.success();
+            tx.success(AckOfPub::None);
         }
         Ok(packet)
     }

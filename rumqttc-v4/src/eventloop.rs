@@ -1,4 +1,4 @@
-use crate::notice::{PublishNoticeTx, RequestNoticeTx, TrackedNoticeTx};
+use crate::notice::{AckOfPub, PublishNoticeTx, RequestNoticeTx, TrackedNoticeTx};
 use crate::{Incoming, MqttState, NetworkOptions, Packet, Request, StateError};
 use crate::{MqttOptions, Outgoing};
 use crate::{NoticeFailureReason, PublishNoticeError};
@@ -421,7 +421,7 @@ impl EventLoop {
                         match time::timeout(network_timeout, network.flush()).await {
                             Ok(Ok(())) => {
                                 for notice in qos0_notices {
-                                    notice.success();
+                                    notice.success(AckOfPub::None);
                                 }
                             }
                             Ok(Err(err)) => {
@@ -765,7 +765,7 @@ mod tests {
     #[test]
     fn eventloop_new_keeps_internal_sender_alive() {
         let options = MqttOptions::new("test-client", "localhost");
-        let eventloop = EventLoop::new(options, 1);
+        let mut eventloop = EventLoop::new(options, 1);
 
         assert!(matches!(
             eventloop.requests_rx.try_recv(),
@@ -776,7 +776,7 @@ mod tests {
     #[test]
     fn async_client_constructor_path_allows_channel_shutdown() {
         let options = MqttOptions::new("test-client", "localhost");
-        let (eventloop, request_tx) = EventLoop::new_for_async_client(options, 1);
+        let (mut eventloop, request_tx) = EventLoop::new_for_async_client(options, 1);
         drop(request_tx);
 
         assert!(matches!(

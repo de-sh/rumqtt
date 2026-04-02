@@ -1,4 +1,4 @@
-use crate::notice::{PublishNoticeTx, RequestNoticeTx, TrackedNoticeTx};
+use crate::notice::{AckOfPub, PublishNoticeTx, RequestNoticeTx, TrackedNoticeTx};
 use crate::{
     Event, Incoming, NoticeFailureReason, Outgoing, PublishNoticeError, Request, RequestNoticeError,
 };
@@ -274,7 +274,7 @@ impl MqttState {
     ) -> Result<Option<Packet>, StateError> {
         let (packet, flush_notice) = self.handle_outgoing_packet_with_notice(request, None)?;
         if let Some(tx) = flush_notice {
-            tx.success();
+            tx.success(AckOfPub::None);
         }
 
         self.last_outgoing = Instant::now();
@@ -444,7 +444,7 @@ impl MqttState {
         self.advance_last_puback_frontier();
 
         if let Some(tx) = self.outgoing_pub_notice[puback.pkid as usize].take() {
-            tx.success();
+            tx.success(AckOfPub::PubAck(puback.pkid));
         }
 
         self.inflight -= 1;
@@ -507,7 +507,7 @@ impl MqttState {
 
         self.outgoing_rel.set(pubcomp.pkid as usize, false);
         if let Some(tx) = self.outgoing_rel_notice[pubcomp.pkid as usize].take() {
-            tx.success();
+            tx.success(AckOfPub::PubComp(pubcomp.pkid));
         }
         self.inflight -= 1;
         let packet = self.check_collision(pubcomp.pkid).map(|(publish, notice)| {
@@ -536,7 +536,7 @@ impl MqttState {
     fn outgoing_publish(&mut self, publish: Publish) -> Result<Option<Packet>, StateError> {
         let (packet, flush_notice) = self.outgoing_publish_with_notice(publish, None)?;
         if let Some(tx) = flush_notice {
-            tx.success();
+            tx.success(AckOfPub::None);
         }
         Ok(packet)
     }

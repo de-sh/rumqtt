@@ -72,7 +72,8 @@ pub use eventloop::{ConnectionError, Event, EventLoop};
 pub use mqttbytes::v4::*;
 pub use mqttbytes::*;
 pub use notice::{
-    NoticeFailureReason, PublishNotice, PublishNoticeError, RequestNotice, RequestNoticeError,
+    AckOfPub, NoticeFailureReason, PublishNotice, PublishNoticeError, RequestNotice,
+    RequestNoticeError,
 };
 pub use rumqttc_core::NetworkOptions;
 #[cfg(any(feature = "use-rustls-no-provider", feature = "use-native-tls"))]

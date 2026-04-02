@@ -2,7 +2,7 @@ use super::framed::Network;
 use super::mqttbytes::v5::{ConnAck, Connect, Packet, Publish, Subscribe, Unsubscribe};
 use super::{Incoming, MqttOptions, MqttState, Outgoing, Request, StateError, Transport};
 use crate::framed::AsyncReadWrite;
-use crate::notice::{PublishNoticeTx, RequestNoticeTx, TrackedNoticeTx};
+use crate::notice::{AckOfPub, PublishNoticeTx, RequestNoticeTx, TrackedNoticeTx};
 use crate::{NoticeFailureReason, PublishNoticeError};
 
 use tokio::sync::mpsc::{Receiver, Sender, channel};
@@ -425,7 +425,7 @@ impl EventLoop {
                         match network.flush().await {
                             Ok(()) => {
                                 for notice in qos0_notices {
-                                    notice.success();
+                                    notice.success(AckOfPub::None);
                                 }
                             }
                             Err(err) => {
@@ -792,7 +792,7 @@ mod tests {
     #[test]
     fn eventloop_new_keeps_internal_sender_alive() {
         let options = MqttOptions::new("test-client", "localhost");
-        let eventloop = EventLoop::new(options, 1);
+        let mut eventloop = EventLoop::new(options, 1);
 
         assert!(matches!(
             eventloop.requests_rx.try_recv(),
@@ -803,7 +803,7 @@ mod tests {
     #[test]
     fn async_client_constructor_path_allows_channel_shutdown() {
         let options = MqttOptions::new("test-client", "localhost");
-        let (eventloop, request_tx) = EventLoop::new_for_async_client(options, 1);
+        let (mut eventloop, request_tx) = EventLoop::new_for_async_client(options, 1);
         drop(request_tx);
 
         assert!(matches!(

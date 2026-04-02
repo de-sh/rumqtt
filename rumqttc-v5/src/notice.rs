@@ -47,10 +47,28 @@ impl From<oneshot::error::RecvError> for PublishNoticeError {
     }
 }
 
-type PublishNoticeResult = Result<(), PublishNoticeError>;
+/// The broker acknowledgement carried by a successful [`PublishNotice`].
+///
+/// - QoS 0: `None` — resolves when the packet has been flushed to the network
+///   (no broker ack is expected).
+/// - QoS 1: `PubAck(pkid)` — resolves when the broker's PUBACK arrives.
+/// - QoS 2: `PubComp(pkid)` — resolves when the broker's PUBCOMP arrives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AckOfPub {
+    /// QoS 0 publish flushed to the network.
+    None,
+    /// QoS 1 PUBACK received from broker.
+    PubAck(u16),
+    /// QoS 2 PUBCOMP received from broker.
+    PubComp(u16),
+}
+
+type PublishNoticeResult = Result<AckOfPub, PublishNoticeError>;
 type RequestNoticeResult = Result<(), RequestNoticeError>;
 
 /// Wait handle returned by tracked publish APIs.
+///
+/// Resolves with [`AckOfPub`] on success or [`PublishNoticeError`] on failure.
 #[derive(Debug)]
 pub struct PublishNotice(pub(crate) oneshot::Receiver<PublishNoticeResult>);
 
@@ -137,8 +155,8 @@ impl PublishNoticeTx {
         (Self(tx), PublishNotice(rx))
     }
 
-    pub(crate) fn success(self) {
-        _ = self.0.send(Ok(()));
+    pub(crate) fn success(self, ack: AckOfPub) {
+        _ = self.0.send(Ok(ack));
     }
 
     pub(crate) fn error(self, err: PublishNoticeError) {
@@ -177,8 +195,16 @@ mod tests {
     #[test]
     fn blocking_wait_returns_success() {
         let (tx, notice) = PublishNoticeTx::new();
-        tx.success();
-        assert!(notice.wait().is_ok());
+        tx.success(AckOfPub::None);
+        assert_eq!(notice.wait().unwrap(), AckOfPub::None);
+    }
+
+    #[tokio::test]
+    async fn async_wait_returns_puback() {
+        let (tx, notice) = PublishNoticeTx::new();
+        tx.success(AckOfPub::PubAck(7));
+        let ack = notice.wait_async().await.unwrap();
+        assert_eq!(ack, AckOfPub::PubAck(7));
     }
 
     #[tokio::test]
