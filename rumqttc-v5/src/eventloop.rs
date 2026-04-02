@@ -5,7 +5,8 @@ use crate::framed::AsyncReadWrite;
 use crate::notice::{PublishNoticeTx, RequestNoticeTx, TrackedNoticeTx};
 use crate::{NoticeFailureReason, PublishNoticeError};
 
-use flume::{Receiver, Sender, TryRecvError, bounded};
+use tokio::sync::mpsc::{Receiver, Sender, channel};
+use tokio::sync::mpsc::error::TryRecvError;
 use tokio::select;
 use tokio::time::{self, Instant, Sleep, error::Elapsed};
 
@@ -160,7 +161,7 @@ impl EventLoop {
     /// When connection encounters critical errors (like auth failure), user has a choice to
     /// access and update `options`, `state` and `requests`.
     pub fn new(options: MqttOptions, cap: usize) -> Self {
-        let (requests_tx, requests_rx) = bounded(cap);
+        let (requests_tx, requests_rx) = channel(cap);
         Self::with_channel(options, requests_rx, Some(requests_tx))
     }
 
@@ -172,7 +173,7 @@ impl EventLoop {
         options: MqttOptions,
         cap: usize,
     ) -> (Self, Sender<RequestEnvelope>) {
-        let (requests_tx, requests_rx) = bounded(cap);
+        let (requests_tx, requests_rx) = channel(cap);
         let eventloop = Self::with_channel(options, requests_rx, None);
         (eventloop, requests_tx)
     }
@@ -217,7 +218,7 @@ impl EventLoop {
         }
 
         // drain requests from channel which weren't yet received
-        for envelope in self.requests_rx.drain() {
+        while let Ok(envelope) = self.requests_rx.try_recv() {
             // Wait for publish retransmission, else the broker could be confused by an unexpected
             // inbound acknowledgment replayed from a previous connection.
             if !matches!(&envelope.request, Request::PubAck(_) | Request::PubRec(_)) {
@@ -364,7 +365,7 @@ impl EventLoop {
             // outgoing requests (along with 1b).
             o = Self::next_request(
                 &mut self.pending,
-                &self.requests_rx,
+                &mut self.requests_rx,
                 self.options.pending_throttle
             ), if !self.pending.is_empty() || (!inflight_full && !collision) => match o {
                 Ok((request, notice)) => {
@@ -397,7 +398,7 @@ impl EventLoop {
 
                         let Some((next_request, next_notice)) = Self::try_next_request(
                             &mut self.pending,
-                            &self.requests_rx,
+                            &mut self.requests_rx,
                             self.options.pending_throttle,
                         ).await else {
                             break;
@@ -467,7 +468,7 @@ impl EventLoop {
 
     async fn try_next_request(
         pending: &mut VecDeque<RequestEnvelope>,
-        rx: &Receiver<RequestEnvelope>,
+        rx: &mut Receiver<RequestEnvelope>,
         pending_throttle: Duration,
     ) -> Option<(Request, Option<TrackedNoticeTx>)> {
         if !pending.is_empty() {
@@ -492,14 +493,14 @@ impl EventLoop {
 
     async fn next_request(
         pending: &mut VecDeque<RequestEnvelope>,
-        rx: &Receiver<RequestEnvelope>,
+        rx: &mut Receiver<RequestEnvelope>,
         pending_throttle: Duration,
     ) -> Result<(Request, Option<TrackedNoticeTx>), ConnectionError> {
         if pending.is_empty() {
-            rx.recv_async()
+            rx.recv()
                 .await
                 .map(RequestEnvelope::into_parts)
-                .map_err(|_| ConnectionError::RequestsDone)
+                .ok_or(ConnectionError::RequestsDone)
         } else {
             if pending_throttle.is_zero() {
                 tokio::task::yield_now().await;
@@ -752,7 +753,7 @@ async fn mqtt_connect(
 mod tests {
     use super::*;
     use crate::{ConnAckProperties, Filter, PubAck, PubRec};
-    use flume::TryRecvError;
+    use tokio::sync::mpsc::error::TryRecvError;
 
     fn build_connack_with_receive_max(receive_max: u16) -> ConnAck {
         ConnAck {
@@ -816,17 +817,17 @@ mod tests {
         let options = MqttOptions::new("test-client", "localhost");
         let (mut eventloop, request_tx) = EventLoop::new_for_async_client(options, 3);
         request_tx
-            .send(RequestEnvelope::plain(Request::PubAck(PubAck::new(
+            .blocking_send(RequestEnvelope::plain(Request::PubAck(PubAck::new(
                 7, None,
             ))))
             .unwrap();
         request_tx
-            .send(RequestEnvelope::plain(Request::PubRec(PubRec::new(
+            .blocking_send(RequestEnvelope::plain(Request::PubRec(PubRec::new(
                 8, None,
             ))))
             .unwrap();
         request_tx
-            .send(RequestEnvelope::plain(Request::PingReq))
+            .blocking_send(RequestEnvelope::plain(Request::PingReq))
             .unwrap();
 
         eventloop.clean();
@@ -916,7 +917,7 @@ mod tests {
 
         let request = EventLoop::next_request(
             &mut eventloop.pending,
-            &eventloop.requests_rx,
+            &mut eventloop.requests_rx,
             Duration::ZERO,
         )
         .await
@@ -925,7 +926,7 @@ mod tests {
 
         let err = EventLoop::next_request(
             &mut eventloop.pending,
-            &eventloop.requests_rx,
+            &mut eventloop.requests_rx,
             Duration::ZERO,
         )
         .await
@@ -941,7 +942,7 @@ mod tests {
 
         let delayed = EventLoop::next_request(
             &mut eventloop.pending,
-            &eventloop.requests_rx,
+            &mut eventloop.requests_rx,
             Duration::from_millis(50),
         );
         let timed_out = time::timeout(Duration::from_millis(5), delayed).await;
@@ -962,7 +963,7 @@ mod tests {
 
         let first = EventLoop::next_request(
             &mut eventloop.pending,
-            &eventloop.requests_rx,
+            &mut eventloop.requests_rx,
             Duration::ZERO,
         )
         .await
@@ -971,7 +972,7 @@ mod tests {
 
         let delayed = EventLoop::try_next_request(
             &mut eventloop.pending,
-            &eventloop.requests_rx,
+            &mut eventloop.requests_rx,
             Duration::from_millis(50),
         );
         let timed_out = time::timeout(Duration::from_millis(5), delayed).await;
@@ -988,7 +989,7 @@ mod tests {
         let options = MqttOptions::new("test-client", "localhost");
         let (mut eventloop, request_tx) = EventLoop::new_for_async_client(options, 1);
         request_tx
-            .send_async(RequestEnvelope::plain(Request::PingReq))
+            .send(RequestEnvelope::plain(Request::PingReq))
             .await
             .unwrap();
 
@@ -996,7 +997,7 @@ mod tests {
             Duration::from_millis(20),
             EventLoop::try_next_request(
                 &mut eventloop.pending,
-                &eventloop.requests_rx,
+                &mut eventloop.requests_rx,
                 Duration::from_secs(1),
             ),
         )
@@ -1012,13 +1013,13 @@ mod tests {
         let (mut eventloop, request_tx) = EventLoop::new_for_async_client(options, 2);
         push_pending(&mut eventloop, Request::PingReq);
         request_tx
-            .send_async(RequestEnvelope::plain(Request::PingReq))
+            .send(RequestEnvelope::plain(Request::PingReq))
             .await
             .unwrap();
 
         let first = EventLoop::next_request(
             &mut eventloop.pending,
-            &eventloop.requests_rx,
+            &mut eventloop.requests_rx,
             Duration::ZERO,
         )
         .await
@@ -1028,7 +1029,7 @@ mod tests {
 
         let second = EventLoop::next_request(
             &mut eventloop.pending,
-            &eventloop.requests_rx,
+            &mut eventloop.requests_rx,
             Duration::ZERO,
         )
         .await
@@ -1049,24 +1050,24 @@ mod tests {
         );
 
         request_tx
-            .send_async(RequestEnvelope::plain(Request::PingReq))
+            .send(RequestEnvelope::plain(Request::PingReq))
             .await
             .unwrap();
         request_tx
-            .send_async(RequestEnvelope::tracked_publish(
+            .send(RequestEnvelope::tracked_publish(
                 tracked_publish.clone(),
                 notice_tx,
             ))
             .await
             .unwrap();
         request_tx
-            .send_async(RequestEnvelope::plain(Request::PingResp))
+            .send(RequestEnvelope::plain(Request::PingResp))
             .await
             .unwrap();
 
         let first = EventLoop::next_request(
             &mut eventloop.pending,
-            &eventloop.requests_rx,
+            &mut eventloop.requests_rx,
             Duration::ZERO,
         )
         .await
@@ -1075,7 +1076,7 @@ mod tests {
 
         let second = EventLoop::next_request(
             &mut eventloop.pending,
-            &eventloop.requests_rx,
+            &mut eventloop.requests_rx,
             Duration::ZERO,
         )
         .await
@@ -1087,7 +1088,7 @@ mod tests {
 
         let third = EventLoop::next_request(
             &mut eventloop.pending,
-            &eventloop.requests_rx,
+            &mut eventloop.requests_rx,
             Duration::ZERO,
         )
         .await
@@ -1112,7 +1113,7 @@ mod tests {
             None,
         );
         request_tx
-            .send_async(RequestEnvelope::tracked_publish(publish, notice_tx))
+            .send(RequestEnvelope::tracked_publish(publish, notice_tx))
             .await
             .unwrap();
 
@@ -1149,7 +1150,7 @@ mod tests {
 
         let (first_notice_tx, first_notice) = PublishNoticeTx::new();
         request_tx
-            .send_async(RequestEnvelope::tracked_publish(
+            .send(RequestEnvelope::tracked_publish(
                 small_publish,
                 first_notice_tx,
             ))
@@ -1158,7 +1159,7 @@ mod tests {
 
         let (second_notice_tx, second_notice) = PublishNoticeTx::new();
         request_tx
-            .send_async(RequestEnvelope::tracked_publish(
+            .send(RequestEnvelope::tracked_publish(
                 large_publish,
                 second_notice_tx,
             ))
