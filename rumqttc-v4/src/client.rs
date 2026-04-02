@@ -15,7 +15,7 @@ use crate::{
 };
 
 use bytes::Bytes;
-use flume::{SendError, Sender, TrySendError};
+use tokio::sync::mpsc::{Sender, error::{SendError, TrySendError}};
 use futures_util::FutureExt;
 use tokio::runtime::{self, Runtime};
 use tokio::time::timeout;
@@ -118,13 +118,15 @@ pub enum ClientError {
 
 impl From<SendError<Request>> for ClientError {
     fn from(e: SendError<Request>) -> Self {
-        Self::Request(e.into_inner())
+        Self::Request(e.0)
     }
 }
 
 impl From<TrySendError<Request>> for ClientError {
     fn from(e: TrySendError<Request>) -> Self {
-        Self::TryRequest(e.into_inner())
+        match e {
+            TrySendError::Full(r) | TrySendError::Closed(r) => Self::TryRequest(r),
+        }
     }
 }
 
@@ -140,12 +142,12 @@ fn into_request(envelope: RequestEnvelope) -> Request {
 }
 
 fn map_send_envelope_error(err: SendError<RequestEnvelope>) -> ClientError {
-    ClientError::Request(into_request(err.into_inner()))
+    ClientError::Request(into_request(err.0))
 }
 
 fn map_try_send_envelope_error(err: TrySendError<RequestEnvelope>) -> ClientError {
     match err {
-        TrySendError::Full(envelope) | TrySendError::Disconnected(envelope) => {
+        TrySendError::Full(envelope) | TrySendError::Closed(envelope) => {
             ClientError::TryRequest(into_request(envelope))
         }
     }
@@ -205,15 +207,15 @@ impl AsyncClient {
     }
 
     async fn send_request_async(&self, request: Request) -> Result<(), ClientError> {
-        // Fast path: try_send avoids the Arc<Hook> allocation that send_async incurs.
-        // Fall back to send_async only when the channel is full.
+        // Fast path: try_send avoids allocations on the common case.
+        // Fall back to async send only when the channel is full.
         match &self.request_tx {
             RequestSender::Plain(tx) => match tx.try_send(request) {
                 Ok(()) => Ok(()),
                 Err(TrySendError::Full(r)) => {
-                    tx.send_async(r).await.map_err(ClientError::from)
+                    tx.send(r).await.map_err(ClientError::from)
                 }
-                Err(TrySendError::Disconnected(r)) => {
+                Err(TrySendError::Closed(r)) => {
                     Err(ClientError::from(SendError(r)))
                 }
             },
@@ -222,11 +224,11 @@ impl AsyncClient {
                 match tx.try_send(envelope) {
                     Ok(()) => Ok(()),
                     Err(TrySendError::Full(e)) => tx
-                        .send_async(e)
+                        .send(e)
                         .await
                         .map_err(map_send_envelope_error),
-                    Err(TrySendError::Disconnected(e)) => {
-                        Err(map_try_send_envelope_error(TrySendError::Disconnected(e)))
+                    Err(TrySendError::Closed(e)) => {
+                        Err(map_try_send_envelope_error(TrySendError::Closed(e)))
                     }
                 }
             }
@@ -244,9 +246,9 @@ impl AsyncClient {
 
     fn send_request(&self, request: Request) -> Result<(), ClientError> {
         match &self.request_tx {
-            RequestSender::Plain(tx) => tx.send(request).map_err(ClientError::from),
+            RequestSender::Plain(tx) => tx.blocking_send(request).map_err(ClientError::from),
             RequestSender::WithNotice(tx) => tx
-                .send(RequestEnvelope::plain(request))
+                .blocking_send(RequestEnvelope::plain(request))
                 .map_err(map_send_envelope_error),
         }
     }
@@ -264,12 +266,12 @@ impl AsyncClient {
         match request_tx.try_send(envelope) {
             Ok(()) => Ok(notice),
             Err(TrySendError::Full(e)) => request_tx
-                .send_async(e)
+                .send(e)
                 .await
                 .map_err(map_send_envelope_error)
                 .map(|()| notice),
-            Err(TrySendError::Disconnected(e)) => {
-                Err(map_try_send_envelope_error(TrySendError::Disconnected(e)))
+            Err(TrySendError::Closed(e)) => {
+                Err(map_try_send_envelope_error(TrySendError::Closed(e)))
             }
         }
     }
@@ -299,12 +301,12 @@ impl AsyncClient {
         match request_tx.try_send(envelope) {
             Ok(()) => Ok(notice),
             Err(TrySendError::Full(e)) => request_tx
-                .send_async(e)
+                .send(e)
                 .await
                 .map_err(map_send_envelope_error)
                 .map(|()| notice),
-            Err(TrySendError::Disconnected(e)) => {
-                Err(map_try_send_envelope_error(TrySendError::Disconnected(e)))
+            Err(TrySendError::Closed(e)) => {
+                Err(map_try_send_envelope_error(TrySendError::Closed(e)))
             }
         }
     }
@@ -337,12 +339,12 @@ impl AsyncClient {
         match request_tx.try_send(envelope) {
             Ok(()) => Ok(notice),
             Err(TrySendError::Full(e)) => request_tx
-                .send_async(e)
+                .send(e)
                 .await
                 .map_err(map_send_envelope_error)
                 .map(|()| notice),
-            Err(TrySendError::Disconnected(e)) => {
-                Err(map_try_send_envelope_error(TrySendError::Disconnected(e)))
+            Err(TrySendError::Closed(e)) => {
+                Err(map_try_send_envelope_error(TrySendError::Closed(e)))
             }
         }
     }
@@ -1335,7 +1337,7 @@ mod test {
 
     #[test]
     fn should_be_able_to_build_test_client_from_channel() {
-        let (tx, rx) = flume::bounded(1);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         let client = Client::from_sender(tx);
         client
             .publish("hello/world", QoS::ExactlyOnce, false, "good bye")
@@ -1345,7 +1347,7 @@ mod test {
 
     #[test]
     fn prepare_ack_maps_qos_to_manual_ack_packets_v4() {
-        let (tx, _) = flume::bounded(1);
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
         let client = Client::from_sender(tx);
 
         let qos0 = Publish::new("hello/world", QoS::AtMostOnce, vec![1]);
@@ -1368,7 +1370,7 @@ mod test {
 
     #[test]
     fn manual_ack_sends_puback_request_v4() {
-        let (tx, rx) = flume::bounded(1);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         let client = Client::from_sender(tx);
         client
             .manual_ack(ManualAck::PubAck(PubAck::new(42)))
@@ -1383,7 +1385,7 @@ mod test {
 
     #[test]
     fn try_manual_ack_sends_pubrec_request_v4() {
-        let (tx, rx) = flume::bounded(1);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         let client = Client::from_sender(tx);
         client
             .try_manual_ack(ManualAck::PubRec(PubRec::new(51)))
@@ -1398,7 +1400,7 @@ mod test {
 
     #[test]
     fn ack_and_try_ack_use_manual_ack_flow_v4() {
-        let (tx, rx) = flume::bounded(2);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
         let client = Client::from_sender(tx);
 
         let mut qos1 = Publish::new("hello/world", QoS::AtLeastOnce, vec![1]);
@@ -1426,7 +1428,7 @@ mod test {
 
     #[test]
     fn can_publish_with_validated_topic() {
-        let (tx, rx) = flume::bounded(1);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         let client = Client::from_sender(tx);
         let valid_topic = ValidatedTopic::new("hello/world").unwrap();
         client
@@ -1437,7 +1439,7 @@ mod test {
 
     #[test]
     fn publish_accepts_borrowed_string_topic() {
-        let (tx, rx) = flume::bounded(2);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
         let client = Client::from_sender(tx);
         let topic = "hello/world".to_string();
         client
@@ -1452,7 +1454,7 @@ mod test {
 
     #[test]
     fn publish_accepts_cow_topic_variants() {
-        let (tx, rx) = flume::bounded(2);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
         let client = Client::from_sender(tx);
         client
             .publish(
@@ -1476,7 +1478,7 @@ mod test {
 
     #[test]
     fn publishing_invalid_cow_topic_fails() {
-        let (tx, _) = flume::bounded(1);
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
         let client = Client::from_sender(tx);
         let err = client
             .publish(
@@ -1507,7 +1509,7 @@ mod test {
 
     #[test]
     fn publishing_invalid_raw_topic_fails() {
-        let (tx, _) = flume::bounded(1);
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
         let client = Client::from_sender(tx);
         let err = client
             .publish("a/+/b", QoS::ExactlyOnce, false, "good bye")
@@ -1522,7 +1524,7 @@ mod test {
 
     #[test]
     fn async_publish_paths_accept_validated_topic() {
-        let (tx, rx) = flume::bounded(2);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
         let client = AsyncClient::from_senders(tx);
         let runtime = runtime::Builder::new_current_thread()
             .enable_all()
@@ -1557,7 +1559,7 @@ mod test {
 
     #[test]
     fn async_publishing_invalid_raw_topic_fails() {
-        let (tx, _) = flume::bounded(2);
+        let (tx, _rx) = tokio::sync::mpsc::channel(2);
         let client = AsyncClient::from_senders(tx);
         let runtime = runtime::Builder::new_current_thread()
             .enable_all()
@@ -1598,7 +1600,7 @@ mod test {
 
     #[test]
     fn tracked_publish_requires_tracking_channel() {
-        let (tx, _) = flume::bounded(2);
+        let (tx, _rx) = tokio::sync::mpsc::channel(2);
         let client = AsyncClient::from_senders(tx);
         let runtime = runtime::Builder::new_current_thread()
             .enable_all()
