@@ -376,16 +376,21 @@ impl MqttState {
 
     fn handle_incoming_suback(&mut self, suback: &SubAck) -> Option<Packet> {
         if let Some((_, notice)) = self.tracked_subscribe.remove(&suback.pkid) {
-            let failures: Vec<_> = suback
+            // Avoid allocating the failures Vec on the success path (the common case).
+            if suback
                 .return_codes
                 .iter()
-                .copied()
-                .filter(|code| matches!(code, SubscribeReasonCode::Failure))
-                .collect();
-            if failures.is_empty() {
-                notice.success();
-            } else {
+                .any(|code| matches!(code, SubscribeReasonCode::Failure))
+            {
+                let failures: Vec<_> = suback
+                    .return_codes
+                    .iter()
+                    .copied()
+                    .filter(|code| matches!(code, SubscribeReasonCode::Failure))
+                    .collect();
                 notice.error(RequestNoticeError::V4SubAckFailure(failures));
+            } else {
+                notice.success();
             }
         }
         None

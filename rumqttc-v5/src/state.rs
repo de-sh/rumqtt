@@ -521,16 +521,21 @@ impl MqttState {
             }
         }
         if let Some((_, notice)) = self.tracked_subscribe.remove(&suback.pkid) {
-            let failures: Vec<_> = suback
+            // Avoid allocating the failures Vec on the success path (the common case).
+            if suback
                 .return_codes
                 .iter()
-                .filter(|reason| !matches!(reason, SubscribeReasonCode::Success(_)))
-                .copied()
-                .collect();
-            if failures.is_empty() {
-                notice.success();
-            } else {
+                .any(|reason| !matches!(reason, SubscribeReasonCode::Success(_)))
+            {
+                let failures: Vec<_> = suback
+                    .return_codes
+                    .iter()
+                    .filter(|reason| !matches!(reason, SubscribeReasonCode::Success(_)))
+                    .copied()
+                    .collect();
                 notice.error(RequestNoticeError::V5SubAckFailure(failures));
+            } else {
+                notice.success();
             }
         }
         None
