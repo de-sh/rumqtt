@@ -10,7 +10,7 @@ fn main() {
     pretty_env_logger::init();
     let count = 1024 * 1024;
     let payload_size = 1024;
-    let guard = pprof::ProfilerGuard::new(100).unwrap();
+    let guard = pprof::ProfilerGuard::new(1000).unwrap();
 
     // ------------------------- v4 write throughput -------------------------------
     let data = generate_data(count, payload_size);

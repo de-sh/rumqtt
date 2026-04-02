@@ -9,6 +9,7 @@ cachegrind.out
 # Plot
 /plot
 bench.svg
+dhat-heap*.json
 **/.uuid
 # Logs
 **/logs/
