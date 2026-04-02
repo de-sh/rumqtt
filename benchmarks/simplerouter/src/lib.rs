@@ -64,18 +64,21 @@ async fn publisher_handle(mut network: Network) {
                     }
                 }
                 v4::Packet::Publish(publish) => {
-                    let pkid = match publish.view_meta() {
-                        Ok(v) => v.2,
+                    let (_, qos, pkid) = match publish.view_meta() {
+                        Ok(v) => (v.0, v.1, v.2),
                         Err(e) => {
                             error!("connection: malformed publish packet : {e}");
                             continue;
                         }
                     };
-                    payload.reserve(2);
-                    v4::puback::write(pkid, &mut payload).unwrap();
-                    if let Err(e) = network.send_data(&payload.split().freeze()).await {
-                        error!("unable to send puback pkid = {pkid}, exiting : {e}");
-                        return;
+                    // QoS-0 publishes have no packet ID; PUBACK must not be sent.
+                    if qos > 0 {
+                        payload.reserve(2);
+                        v4::puback::write(pkid, &mut payload).unwrap();
+                        if let Err(e) = network.send_data(&payload.split().freeze()).await {
+                            error!("unable to send puback pkid = {pkid}, exiting : {e}");
+                            return;
+                        }
                     }
                 }
                 p => {
@@ -94,19 +97,21 @@ async fn publisher_handle(mut network: Network) {
                     }
                 }
                 v5::Packet::Publish(publish) => {
-                    let pkid = match publish.view_meta() {
-                        Ok(v) => v.2,
+                    let (_, qos, pkid) = match publish.view_meta() {
+                        Ok(v) => (v.0, v.1, v.2),
                         Err(e) => {
                             error!("connection: malformed publish packet : {e}");
                             continue;
                         }
                     };
-                    payload.reserve(8);
-                    v5::puback::write(pkid, v5::puback::PubAckReason::Success, None, &mut payload)
-                        .unwrap();
-                    if let Err(e) = network.send_data(&payload.split().freeze()).await {
-                        error!("unable to send puback pkid = {pkid}, exiting : {e}");
-                        return;
+                    if qos > 0 {
+                        payload.reserve(8);
+                        v5::puback::write(pkid, v5::puback::PubAckReason::Success, None, &mut payload)
+                            .unwrap();
+                        if let Err(e) = network.send_data(&payload.split().freeze()).await {
+                            error!("unable to send puback pkid = {pkid}, exiting : {e}");
+                            return;
+                        }
                     }
                 }
                 p => {
