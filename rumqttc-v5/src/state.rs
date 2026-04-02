@@ -548,19 +548,15 @@ impl MqttState {
             }
         }
         if let Some((_, notice)) = self.tracked_unsubscribe.remove(&unsuback.pkid) {
-            let failures: Vec<_> = unsuback
-                .reasons
-                .iter()
-                .filter(|reason| {
-                    **reason != UnsubAckReason::Success
-                        && **reason != UnsubAckReason::NoSubscriptionExisted
-                })
-                .copied()
-                .collect();
-            if failures.is_empty() {
-                notice.success();
-            } else {
+            let is_failure = |reason: &UnsubAckReason| {
+                *reason != UnsubAckReason::Success
+                    && *reason != UnsubAckReason::NoSubscriptionExisted
+            };
+            if unsuback.reasons.iter().any(|r| is_failure(r)) {
+                let failures: Vec<_> = unsuback.reasons.iter().filter(|r| is_failure(r)).copied().collect();
                 notice.error(RequestNoticeError::V5UnsubAckFailure(failures));
+            } else {
+                notice.success();
             }
         }
         None
