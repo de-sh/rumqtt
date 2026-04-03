@@ -25,11 +25,10 @@ proxy = ["dep:async-http-proxy"]
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
-tokio = { version = "1.36", features = ["rt", "macros", "io-util", "net", "time"] }
+tokio = { version = "1.36", features = ["rt", "macros", "io-util", "net", "time", "sync"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 bytes = "1.5"
 log = "0.4"
-flume = { version = "0.11", default-features = false, features = ["async"] }
 thiserror = "2.0.8"
 
 # Optional
@@ -53,6 +52,7 @@ tokio-stream = "0.1.16"
 fixedbitset = "0.5.7"
 
 [dev-dependencies]
+flume = { version = "0.11", default-features = false, features = ["async"] }
 bincode = "1.3.3"
 color-backtrace = "0.6.1"
 matches = "0.1"

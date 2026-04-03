@@ -11,7 +11,7 @@ use super::{ConnectionError, Event, EventLoop, MqttOptions, Request};
 use crate::{valid_filter, valid_topic};
 
 use bytes::Bytes;
-use flume::{SendError, Sender, TrySendError};
+use tokio::sync::mpsc::{error::{SendError, TrySendError}, Sender};
 use futures_util::FutureExt;
 use tokio::runtime::{self, Runtime};
 use tokio::time::timeout;
@@ -27,13 +27,15 @@ pub enum ClientError {
 
 impl From<SendError<Request>> for ClientError {
     fn from(e: SendError<Request>) -> Self {
-        Self::Request(e.into_inner())
+        Self::Request(e.0)
     }
 }
 
 impl From<TrySendError<Request>> for ClientError {
     fn from(e: TrySendError<Request>) -> Self {
-        Self::TryRequest(e.into_inner())
+        match e {
+            TrySendError::Full(r) | TrySendError::Closed(r) => Self::TryRequest(r),
+        }
     }
 }
 
@@ -90,7 +92,7 @@ impl AsyncClient {
         if !valid_topic(&topic) {
             return Err(ClientError::Request(publish));
         }
-        self.request_tx.send_async(publish).await?;
+        self.request_tx.send(publish).await?;
         Ok(())
     }
 
@@ -182,7 +184,7 @@ impl AsyncClient {
         let ack = get_ack_req(publish);
 
         if let Some(ack) = ack {
-            self.request_tx.send_async(ack).await?;
+            self.request_tx.send(ack).await?;
         }
         Ok(())
     }
@@ -215,7 +217,7 @@ impl AsyncClient {
         if !valid_topic(&topic) {
             return Err(ClientError::TryRequest(publish));
         }
-        self.request_tx.send_async(publish).await?;
+        self.request_tx.send(publish).await?;
         Ok(())
     }
 
@@ -261,7 +263,7 @@ impl AsyncClient {
             return Err(ClientError::Request(subscribe.into()));
         }
 
-        self.request_tx.send_async(subscribe.into()).await?;
+        self.request_tx.send(subscribe.into()).await?;
         Ok(())
     }
 
@@ -322,7 +324,7 @@ impl AsyncClient {
             return Err(ClientError::Request(subscribe.into()));
         }
 
-        self.request_tx.send_async(subscribe.into()).await?;
+        self.request_tx.send(subscribe.into()).await?;
 
         Ok(())
     }
@@ -389,7 +391,7 @@ impl AsyncClient {
     ) -> Result<(), ClientError> {
         let unsubscribe = Unsubscribe::new(topic, properties);
         let request = Request::Unsubscribe(unsubscribe);
-        self.request_tx.send_async(request).await?;
+        self.request_tx.send(request).await?;
         Ok(())
     }
 
@@ -432,7 +434,7 @@ impl AsyncClient {
     /// Sends a MQTT disconnect to the `EventLoop`
     pub async fn disconnect(&self) -> Result<(), ClientError> {
         let request = Request::Disconnect;
-        self.request_tx.send_async(request).await?;
+        self.request_tx.send(request).await?;
         Ok(())
     }
 
@@ -515,7 +517,7 @@ impl Client {
         if !valid_topic(&topic) {
             return Err(ClientError::Request(publish));
         }
-        self.client.request_tx.send(publish)?;
+        self.client.request_tx.blocking_send(publish)?;
         Ok(())
     }
 
@@ -583,7 +585,7 @@ impl Client {
         let ack = get_ack_req(publish);
 
         if let Some(ack) = ack {
-            self.client.request_tx.send(ack)?;
+            self.client.request_tx.blocking_send(ack)?;
         }
         Ok(())
     }
@@ -607,7 +609,7 @@ impl Client {
             return Err(ClientError::Request(subscribe.into()));
         }
 
-        self.client.request_tx.send(subscribe.into())?;
+        self.client.request_tx.blocking_send(subscribe.into())?;
         Ok(())
     }
 
@@ -653,7 +655,7 @@ impl Client {
             return Err(ClientError::Request(subscribe.into()));
         }
 
-        self.client.request_tx.send(subscribe.into())?;
+        self.client.request_tx.blocking_send(subscribe.into())?;
         Ok(())
     }
 
@@ -702,7 +704,7 @@ impl Client {
     ) -> Result<(), ClientError> {
         let unsubscribe = Unsubscribe::new(topic, properties);
         let request = Request::Unsubscribe(unsubscribe);
-        self.client.request_tx.send(request)?;
+        self.client.request_tx.blocking_send(request)?;
         Ok(())
     }
 
@@ -735,7 +737,7 @@ impl Client {
     /// Sends a MQTT disconnect to the `EventLoop`
     pub fn disconnect(&self) -> Result<(), ClientError> {
         let request = Request::Disconnect;
-        self.client.request_tx.send(request)?;
+        self.client.request_tx.blocking_send(request)?;
         Ok(())
     }
 
@@ -889,7 +891,7 @@ mod test {
 
     #[test]
     fn should_be_able_to_build_test_client_from_channel() {
-        let (tx, rx) = flume::bounded(1);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         let client = Client::from_sender(tx);
         client
             .publish("hello/world", QoS::ExactlyOnce, false, "good bye")
