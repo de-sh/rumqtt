@@ -200,7 +200,7 @@ impl EventLoop {
 
         let no_sleep = self
             .no_sleep
-            .get_or_insert_with(|| Box::pin(time::sleep(Duration::MAX)));
+            .get_or_insert_with(|| Box::pin(time::sleep(Duration::ZERO)));
         // this loop is necessary since self.incoming.pop_front() might return None. In that case,
         // instead of returning a None event, we try again.
         select! {
