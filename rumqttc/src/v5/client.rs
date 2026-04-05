@@ -90,8 +90,14 @@ impl AsyncClient {
         if !valid_topic(&topic) {
             return Err(ClientError::Request(publish));
         }
-        self.request_tx.send_async(publish).await?;
-        Ok(())
+        match self.request_tx.try_send(publish) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(e)) => {
+                self.request_tx.send_async(e).await?;
+                Ok(())
+            }
+            Err(TrySendError::Disconnected(e)) => Err(ClientError::Request(e)),
+        }
     }
 
     pub async fn publish_with_properties<S, P>(
@@ -182,7 +188,13 @@ impl AsyncClient {
         let ack = get_ack_req(publish);
 
         if let Some(ack) = ack {
-            self.request_tx.send_async(ack).await?;
+            match self.request_tx.try_send(ack) {
+                Ok(()) => {}
+                Err(TrySendError::Full(e)) => {
+                    self.request_tx.send_async(e).await?;
+                }
+                Err(TrySendError::Disconnected(e)) => return Err(ClientError::Request(e)),
+            }
         }
         Ok(())
     }
@@ -215,8 +227,14 @@ impl AsyncClient {
         if !valid_topic(&topic) {
             return Err(ClientError::TryRequest(publish));
         }
-        self.request_tx.send_async(publish).await?;
-        Ok(())
+        match self.request_tx.try_send(publish) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(e)) => {
+                self.request_tx.send_async(e).await?;
+                Ok(())
+            }
+            Err(TrySendError::Disconnected(e)) => Err(ClientError::Request(e)),
+        }
     }
 
     pub async fn publish_bytes_with_properties<S>(
@@ -261,8 +279,15 @@ impl AsyncClient {
             return Err(ClientError::Request(subscribe.into()));
         }
 
-        self.request_tx.send_async(subscribe.into()).await?;
-        Ok(())
+        let request: Request = subscribe.into();
+        match self.request_tx.try_send(request) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(e)) => {
+                self.request_tx.send_async(e).await?;
+                Ok(())
+            }
+            Err(TrySendError::Disconnected(e)) => Err(ClientError::Request(e)),
+        }
     }
 
     pub async fn subscribe_with_properties<S: Into<String>>(
@@ -322,9 +347,15 @@ impl AsyncClient {
             return Err(ClientError::Request(subscribe.into()));
         }
 
-        self.request_tx.send_async(subscribe.into()).await?;
-
-        Ok(())
+        let request: Request = subscribe.into();
+        match self.request_tx.try_send(request) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(e)) => {
+                self.request_tx.send_async(e).await?;
+                Ok(())
+            }
+            Err(TrySendError::Disconnected(e)) => Err(ClientError::Request(e)),
+        }
     }
 
     pub async fn subscribe_many_with_properties<T>(
@@ -389,8 +420,14 @@ impl AsyncClient {
     ) -> Result<(), ClientError> {
         let unsubscribe = Unsubscribe::new(topic, properties);
         let request = Request::Unsubscribe(unsubscribe);
-        self.request_tx.send_async(request).await?;
-        Ok(())
+        match self.request_tx.try_send(request) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(e)) => {
+                self.request_tx.send_async(e).await?;
+                Ok(())
+            }
+            Err(TrySendError::Disconnected(e)) => Err(ClientError::Request(e)),
+        }
     }
 
     pub async fn unsubscribe_with_properties<S: Into<String>>(
@@ -432,8 +469,14 @@ impl AsyncClient {
     /// Sends a MQTT disconnect to the `EventLoop`
     pub async fn disconnect(&self) -> Result<(), ClientError> {
         let request = Request::Disconnect;
-        self.request_tx.send_async(request).await?;
-        Ok(())
+        match self.request_tx.try_send(request) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(e)) => {
+                self.request_tx.send_async(e).await?;
+                Ok(())
+            }
+            Err(TrySendError::Disconnected(e)) => Err(ClientError::Request(e)),
+        }
     }
 
     /// Attempts to send a MQTT disconnect to the `EventLoop`
