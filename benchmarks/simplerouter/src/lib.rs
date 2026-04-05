@@ -15,7 +15,13 @@ pub struct Config {
 
 pub async fn run(config: Config) -> Result<(), Error> {
     let listener = TcpListener::bind(config.addr).await?;
-    info!("router: listening on {}", config.addr);
+    serve(listener).await
+}
+
+/// Start the router on an already-bound listener.  Useful for tests and
+/// benchmarks that need to know the bound port before starting the router.
+pub async fn serve(listener: TcpListener) -> Result<(), Error> {
+    info!("router: listening on {}", listener.local_addr()?);
 
     loop {
         let (stream, addr) = listener.accept().await?;
