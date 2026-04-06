@@ -162,7 +162,7 @@ impl AsyncClient {
     /// Sends a MQTT Subscribe to the `EventLoop`
     pub async fn subscribe<S: Into<String>>(&self, topic: S, qos: QoS) -> Result<(), ClientError> {
         let subscribe = Subscribe::new(topic, qos);
-        if !subscribe_has_valid_filters(&subscribe) {
+        if !subscribe.has_valid_filters() {
             return Err(ClientError::Request(subscribe.into()));
         }
 
@@ -173,7 +173,7 @@ impl AsyncClient {
     /// Attempts to send a MQTT Subscribe to the `EventLoop`
     pub fn try_subscribe<S: Into<String>>(&self, topic: S, qos: QoS) -> Result<(), ClientError> {
         let subscribe = Subscribe::new(topic, qos);
-        if !subscribe_has_valid_filters(&subscribe) {
+        if !subscribe.has_valid_filters() {
             return Err(ClientError::TryRequest(subscribe.into()));
         }
 
@@ -187,7 +187,7 @@ impl AsyncClient {
         T: IntoIterator<Item = SubscribeFilter>,
     {
         let subscribe = Subscribe::new_many(topics);
-        if !subscribe_has_valid_filters(&subscribe) {
+        if !subscribe.has_valid_filters() {
             return Err(ClientError::Request(subscribe.into()));
         }
 
@@ -201,7 +201,7 @@ impl AsyncClient {
         T: IntoIterator<Item = SubscribeFilter>,
     {
         let subscribe = Subscribe::new_many(topics);
-        if !subscribe_has_valid_filters(&subscribe) {
+        if !subscribe.has_valid_filters() {
             return Err(ClientError::TryRequest(subscribe.into()));
         }
         self.request_tx.try_send(subscribe.into())?;
@@ -346,7 +346,7 @@ impl Client {
     /// Sends a MQTT Subscribe to the `EventLoop`
     pub fn subscribe<S: Into<String>>(&self, topic: S, qos: QoS) -> Result<(), ClientError> {
         let subscribe = Subscribe::new(topic, qos);
-        if !subscribe_has_valid_filters(&subscribe) {
+        if !subscribe.has_valid_filters() {
             return Err(ClientError::Request(subscribe.into()));
         }
 
@@ -366,7 +366,7 @@ impl Client {
         T: IntoIterator<Item = SubscribeFilter>,
     {
         let subscribe = Subscribe::new_many(topics);
-        if !subscribe_has_valid_filters(&subscribe) {
+        if !subscribe.has_valid_filters() {
             return Err(ClientError::Request(subscribe.into()));
         }
 
@@ -407,15 +407,6 @@ impl Client {
         self.client.try_disconnect()?;
         Ok(())
     }
-}
-
-#[must_use]
-fn subscribe_has_valid_filters(subscribe: &Subscribe) -> bool {
-    !subscribe.filters.is_empty()
-        && subscribe
-            .filters
-            .iter()
-            .all(|filter| valid_filter(&filter.path))
 }
 
 /// Error type returned by [`Connection::recv`]

@@ -93,6 +93,11 @@ impl Subscribe {
 
         Ok(1 + remaining_len_bytes + remaining_len)
     }
+
+    #[must_use]
+    pub fn has_valid_filters(&self) -> bool {
+        !self.filters.is_empty() && self.filters.iter().all(|filter| valid_filter(&filter.path))
+    }
 }
 
 ///  Subscription filter
