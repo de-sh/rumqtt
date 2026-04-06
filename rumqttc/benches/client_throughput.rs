@@ -629,5 +629,47 @@ fn publish_qos1(c: &mut Criterion) {
     teardown_loopback(&rt, client, driver, broker);
 }
 
-criterion_group!(benches, client_throughput, publish_qos1, heap_alloc);
+/// MQTT v5 QoS-0 publish throughput: isolates the v5 serialisation path.
+///
+/// Useful for comparing v5 vs v4 encoding overhead (e.g. properties header,
+/// reason codes).  The broker sends a v5-format CONNACK and drains TCP.
+fn v5_publish_qos0(c: &mut Criterion) {
+    let rt = RuntimeBuilder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let (client, driver, broker) = setup_loopback_v5(&rt);
+
+    let mut group = c.benchmark_group("v5_publish_qos0");
+    group.measurement_time(Duration::from_secs(15));
+
+    for payload_size in [32usize, 100, 1024] {
+        let payload = vec![0xABu8; payload_size];
+        group.throughput(Throughput::Elements(BATCH));
+        group.bench_with_input(
+            BenchmarkId::new("payload_bytes", payload_size),
+            &payload_size,
+            |b, &_size| {
+                b.to_async(&rt).iter(|| {
+                    let c = client.clone();
+                    let p = payload.clone();
+                    async move {
+                        use rumqttc::v5::mqttbytes::QoS as QoSV5;
+                        for _ in 0..BATCH {
+                            c.publish("bench/topic", QoSV5::AtMostOnce, false, p.clone())
+                                .await
+                                .unwrap();
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    group.finish();
+    teardown_loopback_v5(&rt, client, driver, broker);
+}
+
+criterion_group!(benches, client_throughput, publish_qos1, v5_publish_qos0, heap_alloc);
 criterion_main!(benches);
