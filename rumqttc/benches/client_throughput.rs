@@ -50,42 +50,99 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 
 use std::{os::unix::io::AsRawFd, time::Duration};
 
+use bytes::{Buf, BytesMut};
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
     runtime::Builder as RuntimeBuilder,
-    sync::oneshot,
+    sync::{mpsc, oneshot, watch},
     task,
 };
 
 const HEAP_MSGS: u64 = 10_000;
+const BATCH: u64 = 1_000;
 
-/// Minimal loopback broker: accepts one connection, bumps socket buffers to
-/// 4 MB so the driver can always write without blocking (TCP as a blackhole),
-/// sends ConnAck, then drains until the client disconnects (EOF).
-async fn loopback_broker(listener: TcpListener) {
-    let (stream, _) = listener.accept().await.unwrap();
+// ---- MQTT helpers ---------------------------------------------------------
 
-    let raw = stream.as_raw_fd();
+/// Decode MQTT variable-length remaining-length field.
+/// Returns `(length, bytes_consumed)` or `None` if the buffer is too short.
+fn decode_remaining_len(buf: &[u8]) -> Option<(usize, usize)> {
+    let mut multiplier = 1usize;
+    let mut value = 0usize;
+    for (i, &byte) in buf.iter().take(4).enumerate() {
+        value += (byte as usize & 0x7F) * multiplier;
+        multiplier *= 128;
+        if byte & 0x80 == 0 {
+            return Some((value, i + 1));
+        }
+    }
+    None
+}
+
+/// Encode MQTT variable-length remaining-length into a 4-byte stack buffer.
+/// Returns `(buf, bytes_used)`.
+fn encode_remaining_len(mut len: usize) -> ([u8; 4], usize) {
+    let mut buf = [0u8; 4];
+    let mut i = 0;
+    loop {
+        let mut byte = (len & 0x7F) as u8;
+        len >>= 7;
+        if len > 0 {
+            byte |= 0x80;
+        }
+        buf[i] = byte;
+        i += 1;
+        if len == 0 {
+            break;
+        }
+    }
+    (buf, i)
+}
+
+/// Build a raw MQTT v4 QoS-0 PUBLISH packet with a 1-byte topic "b".
+fn make_qos0_publish(payload_size: usize) -> Vec<u8> {
+    let topic = b"b";
+    let remaining = 2 + topic.len() + payload_size;
+    let (rem_bytes, rem_len) = encode_remaining_len(remaining);
+    let mut pkt = Vec::with_capacity(1 + rem_len + remaining);
+    pkt.push(0x30); // PUBLISH, QoS 0
+    pkt.extend_from_slice(&rem_bytes[..rem_len]);
+    pkt.extend_from_slice(&(topic.len() as u16).to_be_bytes());
+    pkt.extend_from_slice(topic);
+    pkt.extend(std::iter::repeat(0xABu8).take(payload_size));
+    pkt
+}
+
+// ---- Socket helpers -------------------------------------------------------
+
+fn set_socket_buffers(fd: std::os::unix::io::RawFd) {
     let buf_size: libc::c_int = 4 * 1024 * 1024;
     unsafe {
         libc::setsockopt(
-            raw,
+            fd,
             libc::SOL_SOCKET,
             libc::SO_SNDBUF,
             &buf_size as *const _ as *const libc::c_void,
             std::mem::size_of_val(&buf_size) as libc::socklen_t,
         );
         libc::setsockopt(
-            raw,
+            fd,
             libc::SOL_SOCKET,
             libc::SO_RCVBUF,
             &buf_size as *const _ as *const libc::c_void,
             std::mem::size_of_val(&buf_size) as libc::socklen_t,
         );
     }
+}
+
+// ---- Broker implementations -----------------------------------------------
+
+/// QoS-0 loopback broker: sends CONNACK, then drains all TCP bytes.
+async fn loopback_broker(listener: TcpListener) {
+    let (stream, _) = listener.accept().await.unwrap();
+    set_socket_buffers(stream.as_raw_fd());
 
     let mut stream = stream;
     let mut buf = [0u8; 256];
@@ -101,20 +158,133 @@ async fn loopback_broker(listener: TcpListener) {
     }
 }
 
-/// Establish a loopback connection and return (client, driver_handle, broker_handle).
-/// The driver task polls the eventloop continuously; the broker drains TCP.
-/// All three run on the given single-threaded runtime.
+/// QoS-1 loopback broker: parses incoming PUBLISH packets and sends PUBACKs.
+///
+/// Processes a stream of MQTT v4 PUBLISH QoS-1 packets, extracts each packet
+/// identifier, and immediately returns a PUBACK so the eventloop's inflight
+/// window keeps advancing.  PUBACKs are batched per read to reduce write syscalls.
+async fn loopback_broker_qos1(listener: TcpListener) {
+    let (stream, _) = listener.accept().await.unwrap();
+    set_socket_buffers(stream.as_raw_fd());
+
+    let (mut reader, mut writer) = stream.into_split();
+
+    // Read CONNECT packet (fits in 256 bytes for our bench client-id)
+    let mut connect_buf = [0u8; 256];
+    reader.read(&mut connect_buf).await.unwrap();
+    writer.write_all(&[0x20, 0x02, 0x00, 0x00]).await.unwrap();
+
+    let mut rbuf = BytesMut::with_capacity(65536);
+    let mut wbuf = BytesMut::with_capacity(4096);
+
+    loop {
+        let n = reader.read_buf(&mut rbuf).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+
+        // Process all complete packets in the buffer
+        loop {
+            if rbuf.len() < 2 {
+                break;
+            }
+            let header = rbuf[0];
+            let packet_type = (header & 0xF0) >> 4;
+            let qos = (header >> 1) & 0x03;
+
+            let Some((rem_len, varint_len)) = decode_remaining_len(&rbuf[1..]) else {
+                break;
+            };
+            let total = 1 + varint_len + rem_len;
+            if rbuf.len() < total {
+                break;
+            }
+
+            if packet_type == 3 && qos == 1 {
+                // PUBLISH QoS 1 — variable header: topic_len(2) + topic + pkid(2)
+                let vh = 1 + varint_len;
+                let topic_len = u16::from_be_bytes([rbuf[vh], rbuf[vh + 1]]) as usize;
+                let pkid_off = vh + 2 + topic_len;
+                let pkid = u16::from_be_bytes([rbuf[pkid_off], rbuf[pkid_off + 1]]);
+                // PUBACK: type=4, remaining=2, pkid
+                wbuf.extend_from_slice(&[0x40, 0x02, (pkid >> 8) as u8, (pkid & 0xFF) as u8]);
+            }
+
+            rbuf.advance(total);
+        }
+
+        if !wbuf.is_empty() {
+            if writer.write_all(&wbuf).await.is_err() {
+                break;
+            }
+            wbuf.clear();
+        }
+    }
+}
+
+/// MQTT v5 QoS-0 loopback broker: sends a v5-format CONNACK, then drains.
+///
+/// v5 CONNACK differs from v4 by having a properties-length byte (0 = no props).
+async fn loopback_broker_v5(listener: TcpListener) {
+    let (stream, _) = listener.accept().await.unwrap();
+    set_socket_buffers(stream.as_raw_fd());
+
+    let mut stream = stream;
+    let mut buf = [0u8; 256];
+    stream.read(&mut buf).await.unwrap();
+    // v5 CONNACK: [0x20, remaining=3, session_present=0, reason_code=0, props_len=0]
+    stream.write_all(&[0x20, 0x03, 0x00, 0x00, 0x00]).await.unwrap();
+
+    let mut drain = [0u8; 65536];
+    loop {
+        match stream.read(&mut drain).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+}
+
+/// Receive-path loopback broker: on each trigger sends N pre-built QoS-0 PUBLISH packets.
+async fn loopback_broker_receive(
+    listener: TcpListener,
+    mut start_rx: mpsc::UnboundedReceiver<(Vec<u8>, u64)>,
+) {
+    let (stream, _) = listener.accept().await.unwrap();
+    set_socket_buffers(stream.as_raw_fd());
+
+    let (mut reader, mut writer) = stream.into_split();
+    let mut buf = [0u8; 256];
+    reader.read(&mut buf).await.unwrap();
+    writer.write_all(&[0x20, 0x02, 0x00, 0x00]).await.unwrap();
+
+    // Drain any incoming bytes from the client (PINGs, etc.)
+    task::spawn(async move {
+        let mut drain = [0u8; 65536];
+        loop {
+            match reader.read(&mut drain).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    });
+
+    while let Some((pkt, n)) = start_rx.recv().await {
+        for _ in 0..n {
+            if writer.write_all(&pkt).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+// ---- Setup / teardown helpers ---------------------------------------------
+
 fn setup_loopback(
     rt: &tokio::runtime::Runtime,
-) -> (
-    AsyncClient,
-    task::JoinHandle<()>,
-    task::JoinHandle<()>,
-) {
+) -> (AsyncClient, task::JoinHandle<()>, task::JoinHandle<()>) {
     rt.block_on(async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-
         let broker = task::spawn(loopback_broker(listener));
 
         let mut opts = MqttOptions::new("bench", "127.0.0.1", port);
@@ -141,6 +311,133 @@ fn setup_loopback(
     })
 }
 
+fn setup_loopback_qos1(
+    rt: &tokio::runtime::Runtime,
+) -> (AsyncClient, task::JoinHandle<()>, task::JoinHandle<()>) {
+    rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let broker = task::spawn(loopback_broker_qos1(listener));
+
+        let mut opts = MqttOptions::new("bench-qos1", "127.0.0.1", port);
+        opts.set_inflight(100);
+        let (client, mut eventloop) = AsyncClient::new(opts, 256);
+
+        let (conn_tx, conn_rx) = oneshot::channel::<()>();
+        let driver = task::spawn(async move {
+            let mut conn_tx = Some(conn_tx);
+            loop {
+                let Ok(event) = eventloop.poll().await else {
+                    break;
+                };
+                if let Event::Incoming(Packet::ConnAck(_)) = event {
+                    if let Some(tx) = conn_tx.take() {
+                        let _ = tx.send(());
+                    }
+                }
+            }
+        });
+
+        conn_rx.await.unwrap();
+        (client, driver, broker)
+    })
+}
+
+fn setup_loopback_v5(
+    rt: &tokio::runtime::Runtime,
+) -> (
+    rumqttc::v5::AsyncClient,
+    task::JoinHandle<()>,
+    task::JoinHandle<()>,
+) {
+    rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let broker = task::spawn(loopback_broker_v5(listener));
+
+        let opts = rumqttc::v5::MqttOptions::new("bench-v5", "127.0.0.1", port);
+        let (client, mut eventloop) = rumqttc::v5::AsyncClient::new(opts, 256);
+
+        let (conn_tx, conn_rx) = oneshot::channel::<()>();
+        let driver = task::spawn(async move {
+            let mut conn_tx = Some(conn_tx);
+            loop {
+                match eventloop.poll().await {
+                    Ok(_) => {
+                        // First successful event is always ConnAck
+                        if let Some(tx) = conn_tx.take() {
+                            let _ = tx.send(());
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        conn_rx.await.unwrap();
+        (client, driver, broker)
+    })
+}
+
+/// Holds handles for the receive-path loopback.
+struct ReceiveLoopback {
+    /// Keep alive to prevent the request channel from closing (which would stop the eventloop).
+    _client: AsyncClient,
+    /// Send `(packet_bytes, count)` to trigger a burst from the broker.
+    start_tx: mpsc::UnboundedSender<(Vec<u8>, u64)>,
+    /// Cumulative count of `Event::Incoming(Publish)` seen by the driver.
+    count_rx: watch::Receiver<u64>,
+    driver: task::JoinHandle<()>,
+    broker: task::JoinHandle<()>,
+}
+
+fn setup_loopback_receive(rt: &tokio::runtime::Runtime) -> ReceiveLoopback {
+    rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let (start_tx, start_rx) = mpsc::unbounded_channel::<(Vec<u8>, u64)>();
+        let broker = task::spawn(loopback_broker_receive(listener, start_rx));
+
+        let opts = MqttOptions::new("bench-rx", "127.0.0.1", port);
+        let (client, mut eventloop) = AsyncClient::new(opts, 256);
+
+        let (count_tx, count_rx) = watch::channel(0u64);
+        let (conn_tx, conn_rx) = oneshot::channel::<()>();
+
+        let driver = task::spawn(async move {
+            let mut conn_tx = Some(conn_tx);
+            let mut n = 0u64;
+            loop {
+                let Ok(event) = eventloop.poll().await else {
+                    break;
+                };
+                match event {
+                    Event::Incoming(Packet::ConnAck(_)) => {
+                        if let Some(tx) = conn_tx.take() {
+                            let _ = tx.send(());
+                        }
+                    }
+                    Event::Incoming(Packet::Publish(_)) => {
+                        n += 1;
+                        let _ = count_tx.send(n);
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        conn_rx.await.unwrap();
+        ReceiveLoopback {
+            _client: client,
+            start_tx,
+            count_rx,
+            driver,
+            broker,
+        }
+    })
+}
+
 fn teardown_loopback(
     rt: &tokio::runtime::Runtime,
     client: AsyncClient,
@@ -155,6 +452,22 @@ fn teardown_loopback(
     });
 }
 
+fn teardown_loopback_v5(
+    rt: &tokio::runtime::Runtime,
+    client: rumqttc::v5::AsyncClient,
+    driver: task::JoinHandle<()>,
+    broker: task::JoinHandle<()>,
+) {
+    rt.block_on(async {
+        drop(client);
+        driver.abort();
+        let _ = driver.await;
+        let _ = broker.await;
+    });
+}
+
+// ---- Benchmark functions --------------------------------------------------
+
 fn client_throughput(c: &mut Criterion) {
     let rt = RuntimeBuilder::new_current_thread()
         .enable_all()
@@ -168,7 +481,7 @@ fn client_throughput(c: &mut Criterion) {
 
     for payload_size in [32usize, 100, 1024] {
         let payload = vec![0xABu8; payload_size];
-        group.throughput(Throughput::Elements(1000));
+        group.throughput(Throughput::Elements(BATCH));
         group.bench_with_input(
             BenchmarkId::new("payload_bytes", payload_size),
             &payload_size,
@@ -177,7 +490,7 @@ fn client_throughput(c: &mut Criterion) {
                     let c = client.clone();
                     let p = payload.clone();
                     async move {
-                        for _ in 0..1000 {
+                        for _ in 0..BATCH {
                             c.publish("bench/topic", QoS::AtMostOnce, false, p.clone())
                                 .await
                                 .unwrap();
