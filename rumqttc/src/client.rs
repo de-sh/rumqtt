@@ -77,14 +77,12 @@ impl AsyncClient {
         S: Into<String>,
         V: Into<Vec<u8>>,
     {
-        let topic = topic.into();
-        let mut publish = Publish::new(&topic, qos, payload);
+        let mut publish = Publish::new(topic, qos, payload);
         publish.retain = retain;
-        let publish = Request::Publish(publish);
-        if !valid_topic(&topic) {
-            return Err(ClientError::Request(publish));
+        if !valid_topic(&publish.topic) {
+            return Err(ClientError::Request(Request::Publish(publish)));
         }
-        self.request_tx.send_async(publish).await?;
+        self.request_tx.send_async(Request::Publish(publish)).await?;
         Ok(())
     }
 
@@ -100,14 +98,12 @@ impl AsyncClient {
         S: Into<String>,
         V: Into<Vec<u8>>,
     {
-        let topic = topic.into();
-        let mut publish = Publish::new(&topic, qos, payload);
+        let mut publish = Publish::new(topic, qos, payload);
         publish.retain = retain;
-        let publish = Request::Publish(publish);
-        if !valid_topic(&topic) {
-            return Err(ClientError::TryRequest(publish));
+        if !valid_topic(&publish.topic) {
+            return Err(ClientError::TryRequest(Request::Publish(publish)));
         }
-        self.request_tx.try_send(publish)?;
+        self.request_tx.try_send(Request::Publish(publish))?;
         Ok(())
     }
 
