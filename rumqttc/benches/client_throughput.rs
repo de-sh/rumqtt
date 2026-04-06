@@ -671,5 +671,68 @@ fn v5_publish_qos0(c: &mut Criterion) {
     teardown_loopback_v5(&rt, client, driver, broker);
 }
 
-criterion_group!(benches, client_throughput, publish_qos1, v5_publish_qos0, heap_alloc);
+/// Receive-path throughput: measures how fast the eventloop delivers incoming PUBLISH events.
+///
+/// The broker blasts `BATCH` pre-built QoS-0 PUBLISH packets at the client per
+/// iteration.  The driver counts `Event::Incoming(Packet::Publish)` events via a
+/// watch channel.  Timing spans from trigger send to the final event receipt.
+///
+/// This is the first benchmark to exercise the inbound path:
+///   TCP read → frame parser → event delivery
+fn receive_qos0(c: &mut Criterion) {
+    let rt = RuntimeBuilder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let mut loopback = setup_loopback_receive(&rt);
+
+    let mut group = c.benchmark_group("receive_qos0");
+    group.measurement_time(Duration::from_secs(15));
+
+    for payload_size in [32usize, 100, 1024] {
+        let pkt = make_qos0_publish(payload_size);
+        group.throughput(Throughput::Elements(BATCH));
+        group.bench_with_input(
+            BenchmarkId::new("payload_bytes", payload_size),
+            &payload_size,
+            |b, &_| {
+                b.iter_custom(|_iters| {
+                    let pkt_clone = pkt.clone();
+                    let base = *loopback.count_rx.borrow();
+                    let target = base + BATCH;
+
+                    let start = std::time::Instant::now();
+                    rt.block_on(async {
+                        loopback.start_tx.send((pkt_clone, BATCH)).unwrap();
+                        loopback
+                            .count_rx
+                            .wait_for(|&n| n >= target)
+                            .await
+                            .unwrap();
+                    });
+                    start.elapsed()
+                });
+            },
+        );
+    }
+
+    group.finish();
+
+    rt.block_on(async {
+        drop(loopback.start_tx);
+        loopback.driver.abort();
+        let _ = loopback.driver.await;
+        let _ = loopback.broker.await;
+    });
+}
+
+criterion_group!(
+    benches,
+    client_throughput,
+    publish_qos1,
+    v5_publish_qos0,
+    receive_qos0,
+    heap_alloc
+);
 criterion_main!(benches);
