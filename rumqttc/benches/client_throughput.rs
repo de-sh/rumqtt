@@ -587,5 +587,47 @@ fn heap_alloc(c: &mut Criterion) {
     teardown_loopback(&rt, client, driver, broker);
 }
 
-criterion_group!(benches, client_throughput, heap_alloc);
+/// QoS-1 publish throughput: exercises inflight-window management and PUBACK handling.
+///
+/// The broker parses each PUBLISH, extracts the packet identifier, and returns
+/// a PUBACK.  This measures the round-trip cost of the state machine that manages
+/// the in-flight table — a codepath absent from the QoS-0 benchmark.
+fn publish_qos1(c: &mut Criterion) {
+    let rt = RuntimeBuilder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let (client, driver, broker) = setup_loopback_qos1(&rt);
+
+    let mut group = c.benchmark_group("publish_qos1");
+    group.measurement_time(Duration::from_secs(15));
+
+    for payload_size in [32usize, 100, 1024] {
+        let payload = vec![0xABu8; payload_size];
+        group.throughput(Throughput::Elements(BATCH));
+        group.bench_with_input(
+            BenchmarkId::new("payload_bytes", payload_size),
+            &payload_size,
+            |b, &_size| {
+                b.to_async(&rt).iter(|| {
+                    let c = client.clone();
+                    let p = payload.clone();
+                    async move {
+                        for _ in 0..BATCH {
+                            c.publish("bench/topic", QoS::AtLeastOnce, false, p.clone())
+                                .await
+                                .unwrap();
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    group.finish();
+    teardown_loopback(&rt, client, driver, broker);
+}
+
+criterion_group!(benches, client_throughput, publish_qos1, heap_alloc);
 criterion_main!(benches);
