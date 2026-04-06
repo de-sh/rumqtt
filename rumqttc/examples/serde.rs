@@ -1,4 +1,5 @@
 use bincode::ErrorKind;
+use bytes::Bytes;
 use rumqttc::{Client, Event, Incoming, MqttOptions, QoS};
 use serde::{Deserialize, Serialize};
 use std::convert::TryFrom;
@@ -20,6 +21,12 @@ impl From<&Message> for Vec<u8> {
 impl From<Message> for Vec<u8> {
     fn from(value: Message) -> Self {
         bincode::serialize(&value).unwrap()
+    }
+}
+
+impl From<Message> for Bytes {
+    fn from(value: Message) -> Self {
+        Bytes::from(Vec::from(value))
     }
 }
 

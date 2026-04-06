@@ -75,7 +75,7 @@ impl AsyncClient {
     ) -> Result<(), ClientError>
     where
         S: Into<String>,
-        V: Into<Vec<u8>>,
+        V: Into<Bytes>,
     {
         let mut publish = Publish::new(topic, qos, payload);
         publish.retain = retain;
@@ -96,7 +96,7 @@ impl AsyncClient {
     ) -> Result<(), ClientError>
     where
         S: Into<String>,
-        V: Into<Vec<u8>>,
+        V: Into<Bytes>,
     {
         let mut publish = Publish::new(topic, qos, payload);
         publish.retain = retain;
@@ -284,16 +284,14 @@ impl Client {
     ) -> Result<(), ClientError>
     where
         S: Into<String>,
-        V: Into<Vec<u8>>,
+        V: Into<Bytes>,
     {
-        let topic = topic.into();
-        let mut publish = Publish::new(&topic, qos, payload);
+        let mut publish = Publish::new(topic, qos, payload);
         publish.retain = retain;
-        let publish = Request::Publish(publish);
-        if !valid_topic(&topic) {
-            return Err(ClientError::Request(publish));
+        if !valid_topic(&publish.topic) {
+            return Err(ClientError::Request(Request::Publish(publish)));
         }
-        self.client.request_tx.send(publish)?;
+        self.client.request_tx.send(Request::Publish(publish))?;
         Ok(())
     }
 
@@ -306,7 +304,7 @@ impl Client {
     ) -> Result<(), ClientError>
     where
         S: Into<String>,
-        V: Into<Vec<u8>>,
+        V: Into<Bytes>,
     {
         self.client.try_publish(topic, qos, retain, payload)?;
         Ok(())
