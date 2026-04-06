@@ -738,21 +738,27 @@ fn receive_qos0(c: &mut Criterion) {
             BenchmarkId::new("payload_bytes", payload_size),
             &payload_size,
             |b, &_| {
-                b.iter_custom(|_iters| {
-                    let pkt_clone = pkt.clone();
-                    let base = *loopback.count_rx.borrow();
-                    let target = base + BATCH;
+                b.iter_custom(|iters| {
+                    // iter_custom must perform `iters` iterations and return total time.
+                    // Each iteration = one BATCH of PUBLISH messages received.
+                    let mut elapsed = std::time::Duration::ZERO;
+                    for _ in 0..iters {
+                        let pkt_clone = pkt.clone();
+                        let base = *loopback.count_rx.borrow();
+                        let target = base + BATCH;
 
-                    let start = std::time::Instant::now();
-                    rt.block_on(async {
-                        loopback.start_tx.send((pkt_clone, BATCH)).unwrap();
-                        loopback
-                            .count_rx
-                            .wait_for(|&n| n >= target)
-                            .await
-                            .unwrap();
-                    });
-                    start.elapsed()
+                        let start = std::time::Instant::now();
+                        rt.block_on(async {
+                            loopback.start_tx.send((pkt_clone, BATCH)).unwrap();
+                            loopback
+                                .count_rx
+                                .wait_for(|&n| n >= target)
+                                .await
+                                .unwrap();
+                        });
+                        elapsed += start.elapsed();
+                    }
+                    elapsed
                 });
             },
         );
