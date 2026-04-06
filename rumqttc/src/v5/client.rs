@@ -70,6 +70,16 @@ impl AsyncClient {
         AsyncClient { request_tx }
     }
 
+    /// Non-blocking send with async fallback. Avoids allocating a flume waker
+    /// on the hot path when the channel has room.
+    async fn send_request(&self, request: Request) -> Result<(), ClientError> {
+        match self.request_tx.try_send(request) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(r)) => Ok(self.request_tx.send_async(r).await?),
+            Err(TrySendError::Disconnected(r)) => Err(ClientError::Request(r)),
+        }
+    }
+
     /// Sends a MQTT Publish to the `EventLoop`.
     async fn handle_publish<S, P>(
         &self,
@@ -90,7 +100,7 @@ impl AsyncClient {
         if !valid_topic(&topic) {
             return Err(ClientError::Request(publish));
         }
-        self.request_tx.send_async(publish).await?;
+        self.send_request(publish).await?;
         Ok(())
     }
 
@@ -182,7 +192,7 @@ impl AsyncClient {
         let ack = get_ack_req(publish);
 
         if let Some(ack) = ack {
-            self.request_tx.send_async(ack).await?;
+            self.send_request(ack).await?;
         }
         Ok(())
     }
@@ -215,7 +225,7 @@ impl AsyncClient {
         if !valid_topic(&topic) {
             return Err(ClientError::TryRequest(publish));
         }
-        self.request_tx.send_async(publish).await?;
+        self.send_request(publish).await?;
         Ok(())
     }
 
@@ -261,7 +271,7 @@ impl AsyncClient {
             return Err(ClientError::Request(subscribe.into()));
         }
 
-        self.request_tx.send_async(subscribe.into()).await?;
+        self.send_request(subscribe.into()).await?;
         Ok(())
     }
 
@@ -322,7 +332,7 @@ impl AsyncClient {
             return Err(ClientError::Request(subscribe.into()));
         }
 
-        self.request_tx.send_async(subscribe.into()).await?;
+        self.send_request(subscribe.into()).await?;
 
         Ok(())
     }
@@ -389,7 +399,7 @@ impl AsyncClient {
     ) -> Result<(), ClientError> {
         let unsubscribe = Unsubscribe::new(topic, properties);
         let request = Request::Unsubscribe(unsubscribe);
-        self.request_tx.send_async(request).await?;
+        self.send_request(request).await?;
         Ok(())
     }
 
@@ -432,7 +442,7 @@ impl AsyncClient {
     /// Sends a MQTT disconnect to the `EventLoop`
     pub async fn disconnect(&self) -> Result<(), ClientError> {
         let request = Request::Disconnect;
-        self.request_tx.send_async(request).await?;
+        self.send_request(request).await?;
         Ok(())
     }
 
