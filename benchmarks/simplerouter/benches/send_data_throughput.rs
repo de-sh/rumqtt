@@ -21,14 +21,13 @@
 /// # Running
 ///
 ///   cargo bench -p simplerouter --bench send_data_throughput
-use std::net::SocketAddr;
+use std::{net::SocketAddr, sync::mpsc};
 
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     runtime::Builder as RuntimeBuilder,
-    task,
 };
 
 /// Messages per benchmark iteration.  Large enough to amortise connection
@@ -78,20 +77,27 @@ async fn mqtt_connect(addr: SocketAddr) -> TcpStream {
 }
 
 fn send_data_throughput(c: &mut Criterion) {
+    // Run the router on its own dedicated thread+runtime so it never competes
+    // with the benchmark driver for scheduler time.
+    let (addr_tx, addr_rx) = mpsc::channel::<SocketAddr>();
+    std::thread::spawn(move || {
+        let rt = RuntimeBuilder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            addr_tx.send(listener.local_addr().unwrap()).unwrap();
+            let _ = simplerouter::serve(listener).await;
+        });
+    });
+    let addr = addr_rx.recv().unwrap();
+
     let rt = RuntimeBuilder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-
-    // Bind first so we know the port, then hand the listener to the router.
-    let (addr, mut stream) = rt.block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        task::spawn(simplerouter::serve(listener));
-        let stream = mqtt_connect(addr).await;
-        (addr, stream)
-    });
-    let _ = addr; // kept for clarity; no reconnect needed
+    let mut stream = rt.block_on(mqtt_connect(addr));
 
     let publishes = build_publishes(BATCH);
     // PUBACK is 4 bytes: 0x40 0x02 pkid_hi pkid_lo
