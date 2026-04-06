@@ -505,26 +505,29 @@ fn client_throughput(c: &mut Criterion) {
     teardown_loopback(&rt, client, driver, broker);
 }
 
-/// Heap allocation benchmark.
+/// Heap allocation benchmark (QoS-0 and QoS-1, fresh payload and reused Bytes).
 ///
-/// Runs a fixed `HEAP_MSGS`-message QoS-0 loop with a `dhat::Profiler` scoped
-/// tightly around the publish loop.  Criterion's warmup and setup allocations
-/// happen *before* the Profiler is created and are excluded from the JSON.
-///
-/// Each scenario writes its own `dhat-heap-<scenario>.json`.  Run a single
-/// scenario with:
+/// Uses dhat to count every heap allocation during a 10 000-message run.
+/// Each scenario writes its own JSON file.  Run a single scenario with:
 ///   cargo bench -p rumqttc --bench client_throughput -- "heap_alloc/<name>"
 ///
 /// Scenarios:
-///   fresh  — new Vec<u8> payload per message (worst case, isolates user-space cost)
-///   reused — pre-built Bytes payload cloned per message (library floor)
+///   fresh       — QoS 0, new Vec<u8> payload per message (user-space worst case)
+///   reused      — QoS 0, Bytes::clone per message (library floor)
+///   qos1_fresh  — QoS 1, new Vec<u8> payload per message
+///   qos1_reused — QoS 1, Bytes::clone per message
+///
+/// fresh vs reused     → isolates library overhead per QoS level
+/// qos0 vs qos1        → shows inflight-table bookkeeping cost
 fn heap_alloc(c: &mut Criterion) {
     let rt = RuntimeBuilder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
 
-    let (client, driver, broker) = setup_loopback(&rt);
+    // Two persistent connections on the same runtime
+    let (client_q0, driver_q0, broker_q0) = setup_loopback(&rt);
+    let (client_q1, driver_q1, broker_q1) = setup_loopback_qos1(&rt);
 
     let mut group = c.benchmark_group("heap_alloc");
     // One sample: the dhat JSON is the artifact; timing here is secondary.
@@ -533,10 +536,6 @@ fn heap_alloc(c: &mut Criterion) {
         .sample_size(10);
     group.throughput(Throughput::Elements(HEAP_MSGS));
 
-    // Scenario: fresh — new Vec<u8> allocation per message.
-    // This is the worst-case baseline: every publish allocates a fresh payload.
-    // The dhat output will show a 100B × 10 000 site for the payload vec — that
-    // is user-space overhead, not library cost.
     group.bench_function("fresh", |b| {
         b.iter_custom(|_iters| {
             let profiler = dhat::Profiler::builder()
@@ -545,7 +544,7 @@ fn heap_alloc(c: &mut Criterion) {
             let start = std::time::Instant::now();
             rt.block_on(async {
                 for _ in 0..HEAP_MSGS {
-                    client
+                    client_q0
                         .publish("bench/topic", QoS::AtMostOnce, false, vec![0xABu8; 100])
                         .await
                         .unwrap();
@@ -557,10 +556,6 @@ fn heap_alloc(c: &mut Criterion) {
         });
     });
 
-    // Scenario: reused — arc-backed Bytes cloned per message.
-    // Pre-building the payload as Bytes avoids the per-message Vec alloc.
-    // What remains is the library floor: topic String + any internal bookkeeping.
-    // Expect ~1–2 allocations per message from rumqttc itself.
     group.bench_function("reused", |b| {
         use bytes::Bytes;
         let payload = Bytes::from(vec![0xABu8; 100]);
@@ -571,7 +566,7 @@ fn heap_alloc(c: &mut Criterion) {
             let start = std::time::Instant::now();
             rt.block_on(async {
                 for _ in 0..HEAP_MSGS {
-                    client
+                    client_q0
                         .publish("bench/topic", QoS::AtMostOnce, false, payload.clone())
                         .await
                         .unwrap();
@@ -583,8 +578,54 @@ fn heap_alloc(c: &mut Criterion) {
         });
     });
 
+    // QoS-1 scenarios: broker returns PUBACKs so the inflight window stays open.
+    // The delta vs QoS-0 shows the per-message cost of pkid allocation and
+    // insertion/removal from the inflight table.
+    group.bench_function("qos1_fresh", |b| {
+        b.iter_custom(|_iters| {
+            let profiler = dhat::Profiler::builder()
+                .file_name("dhat-heap-qos1-fresh.json")
+                .build();
+            let start = std::time::Instant::now();
+            rt.block_on(async {
+                for _ in 0..HEAP_MSGS {
+                    client_q1
+                        .publish("bench/topic", QoS::AtLeastOnce, false, vec![0xABu8; 100])
+                        .await
+                        .unwrap();
+                }
+            });
+            let elapsed = start.elapsed();
+            drop(profiler);
+            elapsed
+        });
+    });
+
+    group.bench_function("qos1_reused", |b| {
+        use bytes::Bytes;
+        let payload = Bytes::from(vec![0xABu8; 100]);
+        b.iter_custom(|_iters| {
+            let profiler = dhat::Profiler::builder()
+                .file_name("dhat-heap-qos1-reused.json")
+                .build();
+            let start = std::time::Instant::now();
+            rt.block_on(async {
+                for _ in 0..HEAP_MSGS {
+                    client_q1
+                        .publish("bench/topic", QoS::AtLeastOnce, false, payload.clone())
+                        .await
+                        .unwrap();
+                }
+            });
+            let elapsed = start.elapsed();
+            drop(profiler);
+            elapsed
+        });
+    });
+
     group.finish();
-    teardown_loopback(&rt, client, driver, broker);
+    teardown_loopback(&rt, client_q0, driver_q0, broker_q0);
+    teardown_loopback(&rt, client_q1, driver_q1, broker_q1);
 }
 
 /// QoS-1 publish throughput: exercises inflight-window management and PUBACK handling.
